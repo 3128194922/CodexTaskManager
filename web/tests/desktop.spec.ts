@@ -1,0 +1,137 @@
+import {expect,test,type Page} from '@playwright/test';
+import {defaults,newJob,type Job,type JobRow,type Run,type State} from '../src/types';
+
+const now=Math.floor(Date.now()/1000);
+const initial=newJob();
+const jobs:JobRow[]=[
+  {job:{...initial,id:'f451ddaa-02f0-4eb8-b9cb-e3ff99a3080d',name:'每日构建检查',model:'gpt-6',cwd:'E:\\Projects\\Build',prompt:'检查构建状态。',schedule:{...initial.schedule,kind:'daily'}},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:now},
+  {job:{...initial,id:'4c69439e-610b-4c7f-8d3f-dcdf6b1dc044',name:'工作区待办核查',triggerMode:'quota',enabled:false,cwd:'E:\\Projects\\Workspace',prompt:'检查待办。'},schedulerState:'inactive',schedulerError:null,threadId:null,updatedAt:now},
+  {job:{...initial,id:'7b70a18b-6c87-4c5f-9c1d-8ca6dbbfabe5',name:'依赖变更审计',triggerMode:'schedule_with_quota_gate',cwd:'E:\\Projects\\Dependencies',prompt:'审计依赖变更。'},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:now}
+];
+const run:Run={id:'435859bd-284f-43d9-8e22-f127a34bfcdf',jobId:jobs[0].job.id,jobName:jobs[0].job.name,source:'schedule',
+  status:'completed',slotEpoch:now-2700,startedAt:now-2700,finishedAt:now-2692,threadId:'6674a607-2703-408d-ad49-09cc69e76eec',
+  turnId:null,error:null,tokens:849,durationMs:8048,parentRunId:null,late:false,cancelRequested:false};
+
+async function mount(page:Page,dark=false) {
+  const snapshot={fetchedAt:now,status:'ok',ordinaryUsageAllowed:true,buckets:{codex:{
+    primary:{usedPercent:24,resetsAt:now+4600,windowDurationMins:300},secondary:{usedPercent:60,resetsAt:now+500000,windowDurationMins:10080},
+    hasCredits:false,creditsBalance:'0',rateLimitReachedType:null,spendControlReached:false,individualRemaining:null
+  }}};
+  const state:State={jobs,runs:[run],quota:snapshot,triggers:[],gates:[{jobId:jobs[2].job.id,slotEpoch:now-400,deadline:now+12400}],settings:defaults};
+  await page.addInitScript(({state,dark})=>{
+    const bus=new EventTarget();
+    const local=structuredClone(state);
+    const post=(data:unknown)=>bus.dispatchEvent(new MessageEvent('message',{data}));
+    let lastConfirmation=false;
+    const host={
+      addEventListener:bus.addEventListener.bind(bus),
+      postMessage(request: {id:string;method:string;params:Record<string,unknown>}) {
+        const {method,id,params}=request;
+        let data:unknown=true;
+        switch(method) {
+          case 'app.bootstrap': data={state:local,theme:{dark,highContrast:false}};break;
+          case 'jobs.save': {
+            const job=params.job as Job;
+            lastConfirmation=params.confirmDanger===true;
+            if(job.sandbox==='danger-full-access'&&job.approvalPolicy==='never'&&!lastConfirmation) throw Error('missing confirmation');
+            const updated={job:{...job,id:job.id||crypto.randomUUID()},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:123};
+            local.jobs=[updated,...local.jobs.filter(item=>item.job.id!==updated.job.id)];
+            data=updated;
+            break;
+          }
+          case 'jobs.delete': local.jobs=local.jobs.filter(item=>item.job.id!==params.id); break;
+          case 'settings.save': local.settings=params.settings as State['settings'];data=local.settings;break;
+          case 'quota.read': case 'quota.latest': data={snapshot:local.quota,history:[local.quota]}; break;
+          case 'runs.get': data={run:local.runs[0],final:'## 检查完成\n<script>window.UNSAFE = true</script>\n[安全链接](https://example.com)\n<img src="https://example.com/image.png">'};break;
+          case 'logs.subscribe':
+            data={id:params.id,text:Array.from({length:2500},(_,i)=>'日志记录 '+(i+1)).join('\n'),reset:true};break;
+          case 'doctor.run': data={time:123,checks:[{name:'engine',status:'ok',detail:'codex fixture'}],scheduler:{folder:'\\CodexTaskManager',items:[],legacy:[],available:true}};break;
+        }
+        queueMicrotask(()=>post({type:'result',id,ok:true,data}));
+      }
+    };
+    Object.defineProperty(window.chrome??(window.chrome={}), 'webview', {configurable:true,value:host});
+    Object.defineProperty(window,'ctmConfirmed',{get:()=>lastConfirmation});
+  },{state,dark});
+  const external:string[]=[];
+  const errors:string[]=[];
+  page.on('request',request=>{if(!request.url().startsWith('http://127.0.0.1:4317'))external.push(request.url());});
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+  await page.goto('/');
+  await expect(page.getByRole('heading',{name:'任务',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'每日构建检查',exact:true})).toBeVisible();
+  return {external,errors};
+}
+
+test('任务编辑、权限确认、筛选和主题',async({page},info)=>{
+  const {errors,external}=await mount(page);
+  await page.screenshot({path:info.outputPath('jobs-light.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'新建任务',exact:true}).click();
+  await page.getByRole('textbox',{name:'任务名称'}).fill('验收任务');
+  await page.getByPlaceholder('E:\\Projects\\MyWorkspace').fill('E:\\Projects\\Acceptance');
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByRole('textbox',{name:'任务提示词'}).fill('验收任务提示词');
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByLabel('触发方式').selectOption('schedule_with_quota_gate');
+  await expect(page.getByLabel('额度不足')).toBeVisible();
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.getByLabel('沙箱').selectOption('danger-full-access');
+  await page.getByLabel('审批策略').selectOption('never');
+  await expect(page.getByRole('button',{name:'保存任务'})).toBeDisabled();
+  await page.getByRole('checkbox',{name:'我确认启用此权限组合'}).check();
+  await page.getByRole('button',{name:'保存任务'}).click();
+  await expect(page.getByRole('button',{name:'验收任务',exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>Object.getOwnPropertyDescriptor(window,'ctmConfirmed')?.get?.())).toBe(true);
+  await page.getByRole('textbox',{name:'搜索任务'}).fill('验收');
+  await expect(page.getByRole('button',{name:'每日构建检查',exact:true})).toHaveCount(0);
+  await page.getByRole('textbox',{name:'搜索任务'}).clear();
+  await page.getByRole('button',{name:'切换深色'}).click();
+  await expect(page.locator('.shell')).toHaveClass(/dark/);
+  await page.screenshot({path:info.outputPath('jobs-dark.png'),animations:'disabled'});
+  expect(errors).toEqual([]);
+  expect(external).toEqual([]);
+});
+
+test('2500 行日志虚拟化、过滤与 Markdown 安全',async({page},info)=>{
+  const {errors,external}=await mount(page,true);
+  await page.getByRole('button',{name:'运行记录',exact:true}).click();
+  const log=page.getByRole('region',{name:'虚拟化运行日志'});
+  await expect(page.locator('.log-line').first()).toBeVisible();
+  expect(await page.locator('.log-line').count()).toBeLessThan(70);
+  await page.getByRole('textbox',{name:'过滤日志'}).fill('日志记录 1723');
+  await expect(page.getByText('日志记录 1723',{exact:true})).toBeVisible();
+  await page.getByRole('textbox',{name:'过滤日志'}).clear();
+  await page.screenshot({path:info.outputPath('run-log.png'),animations:'disabled'});
+  await page.getByRole('tab',{name:'最终回复'}).click();
+  await expect(page.getByRole('heading',{name:'检查完成'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'安全链接'})).toBeVisible();
+  expect(await page.locator('.markdown img').count()).toBe(0);
+  expect(await page.evaluate(()=>Object.hasOwn(window,'UNSAFE'))).toBe(false);
+  expect(await log.count()).toBe(0);
+  expect(errors).toEqual([]);
+  expect(external).toEqual([]);
+});
+
+for(const scale of [1.25,1.5]) {
+  test.describe('缩放 '+scale,()=>{
+    test.use({viewport:{width:960,height:640},deviceScaleFactor:scale});
+    test('额度、诊断、设置与键盘导航',async({page},info)=>{
+      const {errors,external}=await mount(page);
+      await page.keyboard.press('Tab');
+      await expect(page.locator(':focus')).toHaveCount(1);
+      await page.getByRole('button',{name:'额度',exact:true}).click();
+      await expect(page.getByRole('heading',{name:'主窗口'})).toBeVisible();
+      await expect(page.getByText('76%',{exact:true})).toBeVisible();
+      await page.screenshot({path:info.outputPath('quota.png'),animations:'disabled'});
+      await page.getByRole('button',{name:'诊断',exact:true}).click();
+      await page.getByRole('button',{name:'运行诊断',exact:true}).click();
+      await expect(page.getByText('codex fixture')).toBeVisible();
+      await page.getByRole('button',{name:'设置',exact:true}).click();
+      await expect(page.getByRole('heading',{name:'应用偏好'})).toBeVisible();
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(960);
+      expect(errors).toEqual([]);
+      expect(external).toEqual([]);
+    });
+  });
+}
