@@ -26,23 +26,41 @@ await page.getByRole('button', {name:'保存任务'}).click();
 await expect(page.getByRole('button', {name:'原生 WebView2 验收任务',exact:true})).toBeVisible({timeout:15000});
 await page.screenshot({path:join(output,'webview-jobs.png'),animations:'disabled'});
 await page.getByRole('button',{name:'设置',exact:true}).click();
-await page.getByLabel('外观').selectOption('dark');
+await page.getByRole('combobox',{name:'外观',exact:true}).click();
+await page.getByRole('option',{name:'深色',exact:true}).click();
 await page.getByRole('button',{name:'保存设置'}).click();
 await expect(page.locator('.shell')).toHaveClass(/dark/);
 await page.getByRole('button',{name:'任务',exact:true}).click();
 await page.screenshot({path:join(output,'webview-dark.png'),animations:'disabled'});
+await page.getByRole('button',{name:'新建任务',exact:true}).click();
+const editor = page.getByRole('region',{name:'新建任务'});
+const jobs = page.getByRole('table',{name:'已配置任务'});
+await expect(jobs.getByRole('button',{name:'原生 WebView2 验收任务',exact:true})).toBeVisible();
+const effort = editor.getByRole('combobox',{name:'推理强度',exact:true});
+await effort.click();
+const options = page.getByRole('listbox');
+await expect(options).toHaveCSS('background-color','rgb(24, 38, 56)');
+await expect(options.getByRole('option',{name:'high',exact:true})).toHaveCSS('color','rgb(234, 241, 251)');
+await page.screenshot({path:join(output,'webview-dark-editor.png'),animations:'disabled'});
 const session = await context.newCDPSession(page);
 const emulatedRatios = [];
 for (const deviceScaleFactor of [1.25,1.5]) {
   await session.send('Emulation.setDeviceMetricsOverride',{width:960,height:640,deviceScaleFactor,mobile:false});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(960);
+  const tableBounds = await jobs.boundingBox();
+  const editorBounds = await editor.boundingBox();
+  expect(tableBounds.x + tableBounds.width).toBeLessThanOrEqual(editorBounds.x);
   emulatedRatios.push(await page.evaluate(()=>window.devicePixelRatio));
   await page.screenshot({path:join(output,'webview-dpi-'+deviceScaleFactor+'.png'),animations:'disabled'});
 }
 await session.send('Emulation.clearDeviceMetricsOverride');
+await options.getByRole('option',{name:'high',exact:true}).click();
+await expect(effort).toHaveText('high');
+await editor.getByRole('button',{name:'关闭编辑'}).click();
+await expect(editor).toBeHidden();
 expect(errors).toEqual([]);
 expect(requests.filter(url=>!url.startsWith('https://app.local/'))).toEqual([]);
-await writeFile(join(output,'webview-evidence.json'),JSON.stringify({passed:true,devicePixelRatio,emulatedRatios,
+await writeFile(join(output,'webview-evidence.json'),JSON.stringify({passed:true,devicePixelRatio,emulatedRatios,sideBySideEditor:true,darkDropdown:true,
   origin:'https://app.local',externalRequests:0,pageErrors:0},null,2));
 console.log('PASS native WebView2 editor, host storage, themes, local requests and CSP');
 await browser.close();

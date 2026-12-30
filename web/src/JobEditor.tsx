@@ -1,7 +1,8 @@
-import {Button, Checkbox, DrawerBody, DrawerFooter, DrawerHeader, DrawerHeaderTitle, OverlayDrawer, Switch} from '@fluentui/react-components';
+import {Button, Checkbox, DrawerBody, DrawerFooter, DrawerHeader, DrawerHeaderTitle, InlineDrawer, Switch} from '@fluentui/react-components';
 import {Dismiss20Regular, FolderOpen20Regular} from '@fluentui/react-icons';
-import {useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {invoke} from './bridge';
+import {ChoiceField} from './Choice';
 import {date, modes, type Job, type JobRow, type QuotaConfig, type Snapshot} from './types';
 
 export function Field({label, children, hint}: {label:string; children:ReactNode; hint?:string}) {
@@ -11,8 +12,16 @@ function NumberField({label, value, min, max, set}: {label:string; value:number;
   return <Field label={label}><input required type="number" min={min} max={max} value={value} onChange={e=>set(e.target.valueAsNumber)}/></Field>;
 }
 
-export function JobEditor({initial, open, snapshot, uncertain, close, save, remove, notify}: {
-  initial: Job; open:boolean; snapshot:Snapshot|null; uncertain:boolean; close:()=>void;
+const effortOptions: [string, string][] = [['', '使用模型默认值'],
+  ...['none','minimal','low','medium','high','xhigh'].map((value): [string, string] => [value, value])];
+const triggerOptions = Object.keys(modes).map(key => {
+  const mode = key as Job['triggerMode'];
+  return [mode, modes[mode]] as const;
+});
+const waitOptions = [['wait', '等待'], ['skip', '跳过']] as const;
+
+export function JobEditor({initial, snapshot, uncertain, close, save, remove, notify}: {
+  initial: Job; snapshot:Snapshot|null; uncertain:boolean; close:()=>void;
   save:(job:Job, confirmDanger:boolean)=>Promise<JobRow>; remove:(id:string)=>Promise<void>; notify:(text:string)=>void;
 }) {
   const [job,setJob] = useState(initial);
@@ -21,6 +30,8 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
   const [deleteConfirm,setDeleteConfirm] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
+  const nameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { nameInput.current?.focus(); }, []);
   const names = ['基本信息','提示词','触发条件','权限与会话'];
   const update = <K extends keyof Job>(key:K,value:Job[K]) => setJob(prior=>({...prior,[key]:value}));
   const q = <K extends keyof QuotaConfig>(key:K,value:QuotaConfig[K]) => update('quota',{...job.quota,[key]:value});
@@ -47,22 +58,25 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
   const bucket = snapshot?.buckets[job.quota.limitId ?? (bucketIds.length===1 ? bucketIds[0] : '')];
   const resets = [job.quota.window !== 'secondary' && bucket?.primary?.resetsAt, job.quota.window !== 'primary' && bucket?.secondary?.resetsAt]
     .filter((value):value is number => typeof value === 'number');
-  return <OverlayDrawer open={open} position="end" size="medium" onOpenChange={(_,data)=>{if(!data.open&&!busy) close();}}>
-    <DrawerHeader><DrawerHeaderTitle action={<Button appearance="subtle" icon={<Dismiss20Regular/>} aria-label="关闭编辑" onClick={close}/>}>
+  return <InlineDrawer open position="end" surfaceMotion={null} className="job-editor" role="region" aria-labelledby="job-editor-title"
+    onKeyDown={event=>{
+      if (event.key==='Escape' && !event.defaultPrevented && !busy
+        && !(event.target instanceof Element && event.target.closest('[role=combobox][aria-expanded=true]'))) close();
+    }}>
+    <DrawerHeader><DrawerHeaderTitle heading={{id:'job-editor-title'}}
+      action={<Button appearance="subtle" icon={<Dismiss20Regular/>} aria-label="关闭编辑" onClick={close} disabled={busy}/>}>
       {job.id ? '编辑任务' : '新建任务'}
     </DrawerHeaderTitle></DrawerHeader>
     <DrawerBody className="drawer-body">
       <div className="steps" aria-label="配置步骤">{names.map((name,index)=><button type="button" key={name}
         className={index===step?'selected':''} aria-current={index===step?'step':undefined} onClick={()=>{setStep(index);setError('');}}>{name}</button>)}</div>
       {step===0 && <div className="form-grid">
-        <Field label="任务名称"><input value={job.name} maxLength={100} onChange={e=>update('name',e.target.value)}/></Field>
+        <Field label="任务名称"><input ref={nameInput} value={job.name} maxLength={100} onChange={e=>update('name',e.target.value)}/></Field>
         <Field label="工作目录"><div className="input-action"><input value={job.cwd} placeholder="E:\Projects\MyWorkspace" onChange={e=>update('cwd',e.target.value)}/>
           <Button icon={<FolderOpen20Regular/>} onClick={()=>void choose('dialog.pickFolder','cwd')}>浏览</Button></div></Field>
         <div className="two-fields">
           <Field label="模型"><input value={job.model??''} maxLength={128} placeholder="使用 Codex 当前配置" onChange={e=>update('model',e.target.value||null)}/></Field>
-          <Field label="推理强度"><select value={job.effort??''} onChange={e=>update('effort',e.target.value||null)}>
-            <option value="">使用模型默认值</option>{['none','minimal','low','medium','high','xhigh'].map(value=><option key={value}>{value}</option>)}
-          </select></Field>
+          <ChoiceField label="推理强度" value={job.effort??''} options={effortOptions} onChange={value=>update('effort',value||null)}/>
         </div>
         <Switch label="启用自动触发" checked={job.enabled} onChange={(_,data)=>update('enabled',data.checked)}/>
       </div>}
@@ -72,12 +86,11 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
         <small className="muted">{job.prompt.length.toLocaleString()} / 100,000 字符</small>
       </div>}
       {step===2 && <div className="form-grid">
-        <Field label="触发方式"><select value={job.triggerMode} onChange={e=>update('triggerMode',e.target.value as Job['triggerMode'])}>
-          {Object.entries(modes).map(([key,value])=><option key={key} value={key}>{value}</option>)}</select></Field>
+        <ChoiceField label="触发方式" value={job.triggerMode} options={triggerOptions} onChange={value=>update('triggerMode',value)}/>
         {job.triggerMode!=='quota' && <>
           <div className="two-fields">
-            <Field label="周期"><select value={job.schedule.kind} onChange={e=>update('schedule',{...job.schedule,kind:e.target.value as Job['schedule']['kind']})}>
-              <option value="once">仅一次</option><option value="daily">每天</option><option value="weekly">每周</option></select></Field>
+            <ChoiceField label="周期" value={job.schedule.kind} options={ [['once','仅一次'],['daily','每天'],['weekly','每周']] }
+              onChange={value=>update('schedule',{...job.schedule,kind:value})}/>
             <Field label="本地开始时间"><input type="datetime-local" value={job.schedule.localStart} onChange={e=>update('schedule',{...job.schedule,localStart:e.target.value})}/></Field>
           </div>
           {job.schedule.kind==='weekly' && <fieldset className="weekdays"><legend>执行日</legend>
@@ -91,14 +104,14 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
             <Field label="额度桶" hint={bucketIds.length>1?'检测到多个额度桶，请指定一个。':undefined}>
               <input list="quota-buckets" value={job.quota.limitId??''} onChange={e=>q('limitId',e.target.value||null)} placeholder="单桶时自动选择"/>
               <datalist id="quota-buckets">{bucketIds.map(id=><option key={id} value={id}/>)}</datalist></Field>
-            <Field label="窗口"><select value={job.quota.window} onChange={e=>q('window',e.target.value as QuotaConfig['window'])}>
-              <option value="both">主窗口和次窗口</option><option value="primary">主窗口</option><option value="secondary">次窗口</option></select></Field>
+            <ChoiceField label="窗口" value={job.quota.window}
+              options={ [['both','主窗口和次窗口'],['primary','主窗口'],['secondary','次窗口']] } onChange={value=>q('window',value)}/>
           </div>
           <div className="notice compact">当前主窗口剩余 {bucket?.primary ? 100-bucket.primary.usedPercent+'%' : '—'} · 次窗口剩余 {bucket?.secondary ? 100-bucket.secondary.usedPercent+'%' : '—'}
             {resets.length>0 && <div>下一次窗口重置 {date(Math.min(...resets))}</div>}</div>
           <div className="two-fields">
-            <Field label="条件"><select value={job.quota.kind} onChange={e=>q('kind',e.target.value as QuotaConfig['kind'])}>
-              <option value="remaining_at_least">剩余额度达到阈值</option><option value="on_reset">{job.triggerMode==='quota'?'窗口重置后':'窗口额度可用'}</option></select></Field>
+            <ChoiceField label="条件" value={job.quota.kind} onChange={value=>q('kind',value)}
+              options={ [['remaining_at_least','剩余额度达到阈值'],['on_reset',job.triggerMode==='quota'?'窗口重置后':'窗口额度可用']] }/>
             {job.quota.kind==='remaining_at_least'
               ? <NumberField label="最少剩余（%）" min={1} max={100} value={job.quota.remainingPercent} set={n=>q('remainingPercent',n)}/>
               : job.triggerMode==='quota' && <NumberField label="重置后延迟（秒）" min={0} max={86400} value={job.quota.delayAfterResetSec} set={n=>q('delayAfterResetSec',n)}/>}
@@ -108,8 +121,8 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
             {job.triggerMode==='quota' && <NumberField label="额度补跑宽限（秒）" min={60} max={604800} value={job.quota.catchUpWindowSec} set={n=>q('catchUpWindowSec',n)}/>}
           </div>
           {job.triggerMode==='schedule_with_quota_gate' && <div className="two-fields">
-            <Field label="额度不足"><select value={job.quota.onInsufficient} onChange={e=>q('onInsufficient',e.target.value as 'wait'|'skip')}><option value="wait">等待</option><option value="skip">跳过</option></select></Field>
-            <Field label="额度未知"><select value={job.quota.onQuotaUnknown} onChange={e=>q('onQuotaUnknown',e.target.value as 'wait'|'skip')}><option value="wait">等待</option><option value="skip">跳过</option></select></Field>
+            <ChoiceField label="额度不足" value={job.quota.onInsufficient} options={waitOptions} onChange={value=>q('onInsufficient',value)}/>
+            <ChoiceField label="额度未知" value={job.quota.onQuotaUnknown} options={waitOptions} onChange={value=>q('onQuotaUnknown',value)}/>
           </div>}
           <Switch label="要求普通用量许可" checked={job.quota.requireOrdinaryUsage} disabled={job.quota.kind==='remaining_at_least'} onChange={(_,data)=>q('requireOrdinaryUsage',data.checked)}/>
           {job.triggerMode==='quota' && job.quota.kind==='remaining_at_least' && <>
@@ -120,23 +133,24 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
       </div>}
       {step===3 && <div className="form-grid">
         <div className="two-fields">
-          <Field label="沙箱"><select value={job.sandbox} onChange={e=>{update('sandbox',e.target.value);setConfirmed(false);}}>
-            {['workspace-write','read-only','danger-full-access'].map(value=><option key={value}>{value}</option>)}</select></Field>
-          <Field label="审批策略"><select value={job.approvalPolicy} onChange={e=>{update('approvalPolicy',e.target.value);setConfirmed(false);}}>
-            {['on-request','never','on-failure','untrusted'].map(value=><option key={value}>{value}</option>)}</select></Field>
+          <ChoiceField label="沙箱" value={job.sandbox}
+            options={['workspace-write','read-only','danger-full-access'].map(value=>[value,value] as const)}
+            onChange={value=>{update('sandbox',value);setConfirmed(false);}}/>
+          <ChoiceField label="审批策略" value={job.approvalPolicy}
+            options={['on-request','never','on-failure','untrusted'].map(value=>[value,value] as const)}
+            onChange={value=>{update('approvalPolicy',value);setConfirmed(false);}}/>
         </div>
         {dangerous && <div className="notice danger"><strong>完全访问且无需审批</strong><p>自动运行的任务可访问和修改当前账号可访问的文件。</p>
           <Checkbox label="我确认启用此权限组合" checked={confirmed} onChange={(_,data)=>setConfirmed(data.checked===true)}/></div>}
         <div className="two-fields">
-          <Field label="会话策略"><select value={job.threadPolicy} onChange={e=>update('threadPolicy',e.target.value)}>
-            <option value="new">每次创建新会话</option><option value="reuse">复用本任务会话</option></select></Field>
+          <ChoiceField label="会话策略" value={job.threadPolicy} options={ [['new','每次创建新会话'],['reuse','复用本任务会话']] }
+            onChange={value=>update('threadPolicy',value)}/>
           <NumberField label="总运行超时（秒）" min={15} max={86400} value={job.timeoutSec} set={n=>update('timeoutSec',n)}/>
         </div>
-        <Field label="额度耗尽时"><select value={job.quotaPolicy} onChange={e=>update('quotaPolicy',e.target.value)}>
-          <option value="stop">结束本次运行</option><option value="wait_and_resume">等待确认额度后续跑</option></select></Field>
-        <Field label="桌面会话"><select value={job.visibility} onChange={e=>update('visibility',e.target.value)}>
-          <option value="desktop">在 Codex 桌面端保留会话</option><option value="open_on_manual_completion">手动运行完成后打开会话</option>
-        </select></Field>
+        <ChoiceField label="额度耗尽时" value={job.quotaPolicy} options={ [['stop','结束本次运行'],['wait_and_resume','等待确认额度后续跑']] }
+          onChange={value=>update('quotaPolicy',value)}/>
+        <ChoiceField label="桌面会话" value={job.visibility} onChange={value=>update('visibility',value)}
+          options={ [['desktop','在 Codex 桌面端保留会话'],['open_on_manual_completion','手动运行完成后打开会话']] }/>
         {job.quotaPolicy==='wait_and_resume' && <NumberField label="最多续跑次数" min={0} max={10} value={job.maxResumes} set={n=>update('maxResumes',n)}/>}
         <div className="notice"><strong>Windows 任务计划程序变更</strong><p>
           {!job.enabled ? '移除本任务的自动触发。' : job.triggerMode==='quota' ? '使用共享额度看门狗。' :
@@ -156,5 +170,5 @@ export function JobEditor({initial, open, snapshot, uncertain, close, save, remo
       {step<3 ? <Button appearance="primary" disabled={busy} onClick={()=>setStep(step+1)}>下一步</Button>
         : <Button appearance="primary" disabled={busy || (dangerous&&!confirmed)} onClick={()=>void doSave()}>{busy?'正在保存…':'保存任务'}</Button>}
     </DrawerFooter>
-  </OverlayDrawer>;
+  </InlineDrawer>;
 }

@@ -2,6 +2,7 @@ import {Button, Switch} from '@fluentui/react-components';
 import {ArrowClockwise20Regular, Copy20Regular} from '@fluentui/react-icons';
 import {useEffect,useState} from 'react';
 import {copyText,invoke} from './bridge';
+import {Choice,ChoiceField} from './Choice';
 import {Field} from './JobEditor';
 import {Badge} from './RunPage';
 import {date,status,type DoctorReport,type QuotaWindow,type SchedulerReport,type Settings,type Snapshot,type State} from './types';
@@ -25,7 +26,7 @@ export function QuotaPage({state,notice}:{state:State;notice:(text:string)=>void
   return <>
     <div className="panel quota-toolbar row spread">
       <div className="row">{snap&&<Badge value={snap.status}/>}<span>读取时间 {date(snap?.fetchedAt)}</span>
-        {keys.length>0&&<select aria-label="额度桶" value={selected} onChange={e=>setBucket(e.target.value)}>{keys.map(id=><option key={id}>{id}</option>)}</select>}
+        {keys.length>0&&<Choice label="额度桶" value={selected} options={keys.map(id=>[id,id] as const)} onChange={setBucket}/>}
       </div>
       <Button icon={<ArrowClockwise20Regular/>} disabled={busy} onClick={()=>void refresh(true)}>{busy?'正在读取…':'读取额度'}</Button>
     </div>
@@ -103,9 +104,9 @@ export function SettingsPage({settings,save}:{settings:Settings;save:(value:Sett
   const update=<K extends keyof Settings>(key:K,value:Settings[K])=>setDraft(old=>({...old,[key]:value}));
   return <section className="panel operations-section settings">
     <h2>应用偏好</h2><div className="form-grid">
-      <Field label="外观"><select value={draft.theme} onChange={e=>update('theme',e.target.value as Settings['theme'])}>
-        <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></Field>
-      <Field label="界面语言"><select value={draft.language} onChange={()=>{}}><option value="zh-CN">简体中文</option></select></Field>
+      <ChoiceField label="外观" value={draft.theme} options={ [['system','跟随系统'],['light','浅色'],['dark','深色']] }
+        onChange={value=>update('theme',value)}/>
+      <ChoiceField label="界面语言" value={draft.language} options={ [['zh-CN','简体中文']] } onChange={value=>update('language',value)}/>
       <Field label="Codex CLI 路径" hint="优先查找 Codex 桌面端随附的本机 CLI。"><input placeholder="自动查找 codex.exe" value={draft.enginePath??''} onChange={e=>update('enginePath',e.target.value||null)}/></Field>
       <div className="two-fields">
         <Field label="终态记录保留天数"><input type="number" min={1} max={3650} value={draft.retentionDays} onChange={e=>update('retentionDays',e.target.valueAsNumber)}/></Field>

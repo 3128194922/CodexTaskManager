@@ -64,6 +64,11 @@ async function mount(page:Page,dark=false) {
   return {external,errors};
 }
 
+async function selectChoice(page:Page,label:string,option:string) {
+  await page.getByRole('combobox',{name:label,exact:true}).click();
+  await page.getByRole('option',{name:option,exact:true}).click();
+}
+
 test('任务编辑、权限确认、筛选和主题',async({page},info)=>{
   const {errors,external}=await mount(page);
   await page.screenshot({path:info.outputPath('jobs-light.png'),animations:'disabled'});
@@ -73,11 +78,11 @@ test('任务编辑、权限确认、筛选和主题',async({page},info)=>{
   await page.getByRole('button',{name:'下一步'}).click();
   await page.getByRole('textbox',{name:'任务提示词'}).fill('验收任务提示词');
   await page.getByRole('button',{name:'下一步'}).click();
-  await page.getByLabel('触发方式').selectOption('schedule_with_quota_gate');
+  await selectChoice(page,'触发方式','时间 + 额度');
   await expect(page.getByLabel('额度不足')).toBeVisible();
   await page.getByRole('button',{name:'下一步'}).click();
-  await page.getByLabel('沙箱').selectOption('danger-full-access');
-  await page.getByLabel('审批策略').selectOption('never');
+  await selectChoice(page,'沙箱','danger-full-access');
+  await selectChoice(page,'审批策略','never');
   await expect(page.getByRole('button',{name:'保存任务'})).toBeDisabled();
   await page.getByRole('checkbox',{name:'我确认启用此权限组合'}).check();
   await page.getByRole('button',{name:'保存任务'}).click();
@@ -89,6 +94,54 @@ test('任务编辑、权限确认、筛选和主题',async({page},info)=>{
   await page.getByRole('button',{name:'切换深色'}).click();
   await expect(page.locator('.shell')).toHaveClass(/dark/);
   await page.screenshot({path:info.outputPath('jobs-dark.png'),animations:'disabled'});
+  expect(errors).toEqual([]);
+  expect(external).toEqual([]);
+});
+
+test('编辑区与工作区并排，菜单随主题更新',async({page},info)=>{
+  await page.setViewportSize({width:960,height:640});
+  const {errors,external}=await mount(page,true);
+  const newTask=page.getByRole('button',{name:'新建任务',exact:true});
+  await newTask.click();
+  const editor=page.getByRole('region',{name:'新建任务'});
+  const table=page.getByRole('table',{name:'已配置任务'});
+  await expect(editor).toBeVisible();
+  await expect(table).toBeVisible();
+  await expect(page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'任务',exact:true})).toBeVisible();
+  const panelBounds=(await editor.boundingBox())!;
+  const tableBounds=(await table.boundingBox())!;
+  expect(tableBounds.x+tableBounds.width).toBeLessThanOrEqual(panelBounds.x);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(960);
+
+  const effort=editor.getByRole('combobox',{name:'推理强度'});
+  await effort.click();
+  const listbox=page.getByRole('listbox');
+  await expect(listbox).toHaveCSS('background-color','rgb(24, 38, 56)');
+  await expect(listbox.getByRole('option',{name:'high',exact:true})).toHaveCSS('color','rgb(234, 241, 251)');
+  await page.screenshot({path:info.outputPath('editor-dark.png'),animations:'disabled'});
+  await listbox.getByRole('option',{name:'high',exact:true}).click();
+  await expect(effort).toHaveText('high');
+
+  const search=page.getByRole('textbox',{name:'搜索任务'});
+  await search.fill('构建');
+  await expect(table.getByRole('row')).toHaveCount(2);
+  await search.clear();
+  await page.getByRole('button',{name:'切换浅色'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+  await expect(effort).toHaveText('high');
+  await effort.click();
+  await expect(listbox).toHaveCSS('background-color','rgb(255, 255, 255)');
+  await expect(listbox.getByRole('option',{name:'medium',exact:true})).toHaveCSS('color','rgb(36, 36, 36)');
+  await listbox.getByRole('option',{name:'使用模型默认值',exact:true}).click();
+  await expect(effort).toHaveText('使用模型默认值');
+  await effort.press('ArrowDown');
+  await expect(listbox).toBeVisible();
+  await effort.press('Escape');
+  await expect(listbox).toBeHidden();
+  await expect(editor).toBeVisible();
+  await effort.press('Escape');
+  await expect(editor).toBeHidden();
+  await expect(newTask).toBeFocused();
   expect(errors).toEqual([]);
   expect(external).toEqual([]);
 });

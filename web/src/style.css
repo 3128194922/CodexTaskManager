@@ -1,10 +1,11 @@
 * { box-sizing:border-box }
+:root { color-scheme:light }
+:root[data-theme=dark] { color-scheme:dark }
 body { margin:0; font-family:"Segoe UI Variable Text","Microsoft YaHei UI",sans-serif }
-button,input,select,textarea { font:inherit }
+button,input,textarea { font:inherit }
 button { cursor:pointer }
 button:disabled { cursor:default }
 :focus-visible { outline:2px solid #3981d1; outline-offset:3px }
-.provider { min-height:100vh }
 .shell {
   --bg:#f3f6fa; --surface:#fff; --ink:#172b42; --muted:#54677e; --line:#dbe4ef; --wash:#f6f9fd;
   --accent:#145ca8; --soft:#e9f2ff; --good:#16734f; --warn:#945511; --bad:#b12e3b;
@@ -13,7 +14,7 @@ button:disabled { cursor:default }
   display:grid; grid-template-columns:218px minmax(0,1fr);
 }
 .shell.dark {
-  color-scheme:dark; --bg:#111b29; --surface:#182638; --ink:#eaf1fb; --muted:#adbed1; --line:#32455b;
+  --bg:#111b29; --surface:#182638; --ink:#eaf1fb; --muted:#adbed1; --line:#32455b;
   --wash:#142235; --accent:#91c5ff; --soft:#243b56; --good:#72d2a5; --warn:#ffc281; --bad:#ff9ba2;
   --rail:#0b1422; --railcurrent:#203a57;
 }
@@ -75,6 +76,7 @@ button.metric:hover,.recent-strip:hover { border-color:var(--accent) }
 .table-row small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin-top:4px; font-size:11px }
 .job-name { min-width:0 }
 .job-name button { font-size:14px; font-weight:700; display:block; width:100%; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.job-name button:disabled { color:var(--ink); text-decoration:none }
 .job-actions { gap:2px }
 .text-link { color:var(--accent,#145ca8); border:0; background:none; padding:0 }
 .text-link:hover { text-decoration:underline }
@@ -97,6 +99,8 @@ button.metric:hover,.recent-strip:hover { border-color:var(--accent) }
 .notice.compact { margin:0 }
 .notice.danger { background:color-mix(in srgb,#df5363 12%,transparent); color:var(--bad,#a22a39); border-color:color-mix(in srgb,#df5363 40%,transparent) }
 .toast { position:fixed; right:23px; bottom:20px; z-index:1050; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:9px; padding:7px 10px 7px 15px; box-shadow:0 8px 24px #10213a30; display:flex; align-items:center; gap:12px; max-width:420px }
+.editor-pane { position:sticky; top:0; height:100vh; min-width:0; align-self:start; border-inline-start:1px solid var(--line) }
+.editor-pane .job-editor { width:100%; max-width:none; height:100%; min-height:0; color:var(--ink); background:var(--surface) }
 .drawer-body { padding-top:5px!important }
 .drawer-footer { gap:8px }
 .steps,.tabs { display:flex; gap:3px; margin-bottom:17px; border-bottom:1px solid var(--line,#dbe4ef); flex-wrap:wrap }
@@ -106,7 +110,10 @@ button.metric:hover,.recent-strip:hover { border-color:var(--accent) }
 .field { display:grid; gap:6px; font-size:13px; min-width:0 }
 .field>span,.weekdays legend { font-weight:650 }
 .field small { font-size:11px }
-input:not([type=checkbox]),select,textarea { color:var(--ink,inherit); background:var(--surface,transparent); border:1px solid var(--line,#a6b8cc); min-width:0; border-radius:6px; padding:7px 9px; min-height:32px }
+.choice.fui-Dropdown { min-width:0 }
+.field .choice { width:100% }
+.choice-list [role=option] { overflow-wrap:anywhere }
+input:not([type=checkbox]),textarea { color:var(--ink,inherit); background:var(--surface,transparent); border:1px solid var(--line,#a6b8cc); min-width:0; border-radius:6px; padding:7px 9px; min-height:32px }
 input::placeholder,textarea::placeholder { color:var(--muted,#697b8d) }
 textarea { resize:vertical; min-height:95px }
 .prompt { min-height:285px; line-height:1.65 }
@@ -157,5 +164,29 @@ textarea { resize:vertical; min-height:95px }
 @media(max-width:1040px) { .shell { grid-template-columns:185px minmax(0,1fr) } .table-row { gap:6px } }
 @media(max-width:800px) { .shell { grid-template-columns:57px minmax(0,1fr) } .rail { padding:15px 6px } .brand { margin:0 3px 23px } .brand>div:nth-child(2),.rail nav span,.nav-chevron,.rail-footer { display:none } .rail nav button { justify-content:center;padding:0 }.run-layout { grid-template-columns:1fr } }
 @media(max-width:610px) { .top-statuses .text-link,.table-row div:nth-child(3),.search svg { display:none } .table-row {grid-template-columns:minmax(92px,1fr) minmax(62px,.8fr) 44px 57px;padding:8px}.search input{width:95px}.overview{gap:5px}.metric{padding:8px}.section-bar{padding:6px}.two-panels{grid-template-columns:1fr}.content{padding:18px 10px}.page-title p{display:none} }
+@media(max-width:880px) {
+  .editor-pane { grid-column:2; position:static; height:auto; border-inline-start:0; border-top:1px solid var(--line) }
+  .editor-pane .job-editor { height:auto; overflow:visible }
+}
+@media(min-width:881px) {
+  .shell.editing { --editor-width:clamp(350px,38vw,510px); grid-template-columns:174px minmax(0,1fr) var(--editor-width) }
+  .editing .content,.editing .topbar { padding-inline:16px }
+  .editing .top-statuses { gap:8px!important }
+  .editing .page-title .fui-Button:disabled { color:var(--muted); background:var(--wash); border-color:var(--line) }
+  .editing .section-bar { flex-wrap:wrap }
+  .editing .overview { gap:8px }
+  .editing .metric { padding-inline:10px }
+  .editing .table-row { grid-template-columns:minmax(99px,1.4fr) minmax(84px,1fr) minmax(62px,.74fr) 43px 60px; gap:6px; padding-inline:10px }
+  .editing .job-actions .fui-Button { min-width:29px; padding-inline:3px }
+  .editing .toast { right:calc(var(--editor-width) + 16px) }
+}
+@media(min-width:881px) and (max-width:1120px) {
+  .shell.editing { grid-template-columns:64px minmax(0,1fr) var(--editor-width) }
+  .editing .rail { padding-inline:7px }
+  .editing .brand { margin-inline:6px }
+  .editing .brand>div:nth-child(2),.editing .rail nav span,.editing .nav-chevron,.editing .rail-footer { display:none }
+  .editing .rail nav button { justify-content:center; padding:0 }
+  .editing .run-layout { grid-template-columns:1fr }
+}
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important } }
 @media(forced-colors:active) { .status,.metric,.panel,.rail nav button.current { border:1px solid CanvasText }.quota-ring { border:4px solid Highlight }.dot,.status i { forced-color-adjust:none } }

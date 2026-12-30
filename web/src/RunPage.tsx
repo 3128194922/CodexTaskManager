@@ -3,6 +3,7 @@ import {ArrowUpRight20Regular, Copy20Regular, FolderOpen20Regular} from '@fluent
 import {useVirtualizer} from '@tanstack/react-virtual';
 import {lazy, Suspense, useEffect, useMemo, useRef, useState} from 'react';
 import {copyText, invoke, listen} from './bridge';
+import {Choice} from './Choice';
 import {active, date, status, type LogEvent, type Run} from './types';
 
 const ReactMarkdown = lazy(() => import('react-markdown'));
@@ -20,9 +21,8 @@ export function RunPage({runs, selection, setSelection, action}: {
   const selected=filtered.find(run=>run.id===selection)??filtered[0];
   return <div className="run-layout">
     <section className="panel run-list" aria-label="近期运行">
-      <div className="section-bar"><h2>近期运行</h2><select aria-label="筛选运行" value={filter} onChange={e=>setFilter(e.target.value)}>
-        <option value="">全部</option><option value="schedule">计划</option><option value="manual">手动</option><option value="quota">额度</option><option value="uncertain">待核对</option>
-      </select></div>
+      <div className="section-bar"><h2>近期运行</h2><Choice label="筛选运行" value={filter} onChange={setFilter}
+        options={ [['','全部'],['schedule','计划'],['manual','手动'],['quota','额度'],['uncertain','待核对']] }/></div>
       {!filtered.length && <p className="blank">暂无匹配的运行记录。</p>}
       {filtered.map(run=><button className={'run-row '+(run.id===selected?.id?'selected':'')} key={run.id} onClick={()=>setSelection(run.id)}>
         <span className="row spread"><strong>{run.jobName}</strong><Badge value={run.status}/></span>

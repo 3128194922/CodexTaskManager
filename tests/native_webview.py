@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import time
 import uuid
 
@@ -57,8 +58,12 @@ def main():
             time.sleep(0.2)
         else:
             raise TimeoutError("WebView2 did not expose its ephemeral loopback debug endpoint.")
-        subprocess.run(["node", repo / "web/tests/native-smoke.mjs", port, output, state],
-                       check=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=75)
+        smoke = subprocess.run(["node", repo / "web/tests/native-smoke.mjs", port, output, state],
+                               capture_output=True, encoding="utf-8", errors="replace",
+                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=75)
+        print(smoke.stdout, end="")
+        print(smoke.stderr, end="", file=sys.stderr)
+        smoke.check_returncode()
         with sqlite3.connect((state / "state.db").as_uri() + "?mode=ro", uri=True) as db:
             assert db.execute("select count(*) from jobs").fetchone()[0] == 1
             assert db.execute("select count(*) from runs").fetchone()[0] == 0
