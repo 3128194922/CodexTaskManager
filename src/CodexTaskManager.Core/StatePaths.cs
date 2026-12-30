@@ -90,9 +90,9 @@ public sealed class StatePaths
         catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33) { return null; }
     }
 
-    public async Task<FileStream> LockAsync(string name, CancellationToken ct, int seconds = 15)
+    public async Task<FileStream> LockAsync(string name, CancellationToken ct, int? seconds = 15)
     {
-        var end = DateTime.UtcNow.AddSeconds(seconds);
+        var end = seconds is int limit ? DateTime.UtcNow.AddSeconds(limit) : DateTime.MaxValue;
         do
         {
             ct.ThrowIfCancellationRequested();

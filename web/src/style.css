@@ -85,7 +85,7 @@ button.metric:hover,.recent-strip:hover { border-color:var(--accent) }
 .status-completed,.status-registered,.status-ok,.status-ready { color:var(--good) }
 .status-running,.status-starting,.status-launching,.status-configured { color:var(--accent) }
 .status-error,.status-uncertain,.status-failed,.status-blocked,.status-clock_error { color:var(--bad) }
-.status-review,.status-pending,.status-waiting_quota,.status-auth_required,.status-drift,.status-missing { color:var(--warn) }
+.status-review,.status-pending,.status-waiting_quota,.status-auth_required,.status-drift,.status-missing,.status-quota_exhausted { color:var(--warn) }
 .empty-state { min-height:240px; display:grid; justify-items:center; align-content:center; gap:10px; padding:28px; text-align:center }
 .empty-state p,.blank { color:var(--muted); font-size:13px }
 .empty-state .empty-mark { color:var(--accent); border-radius:12px; background:var(--soft); display:grid; place-items:center; width:45px; height:45px; margin-bottom:3px }

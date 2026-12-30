@@ -66,14 +66,17 @@ public sealed record Job
     public string? Effort { get; init; }
     public string ApprovalPolicy { get; init; } = "on-request";
     public string Sandbox { get; init; } = "workspace-write";
-    public int TimeoutSec { get; init; } = 1800;
+    // Preserve the revision carried by previously registered tasks and quota gates.
+    [JsonPropertyName("timeoutSec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LegacyTimeoutSec { get; init; }
     public string ThreadPolicy { get; init; } = "new";
-    public string QuotaPolicy { get; init; } = "stop";
-    public int MaxResumes { get; init; } = 3;
+    public string? TargetThreadId { get; init; }
     public string Visibility { get; init; } = "desktop";
     public bool Scheduled => Enabled && TriggerMode is "schedule" or "schedule_with_quota_gate";
     public bool UsesQuota => Enabled && TriggerMode is "quota" or "schedule_with_quota_gate";
-    public string Revision => Wire.Hash(Wire.Encode(new { Schedule, TriggerMode, TimeoutSec }))[..24];
+    public string Revision => Wire.Hash(LegacyTimeoutSec is int oldTimeout
+        ? Wire.Encode(new { Schedule, TriggerMode, TimeoutSec = oldTimeout })
+        : Wire.Encode(new { Schedule, TriggerMode }))[..24];
 
     public Job Validate(bool acknowledgeDanger)
     {
@@ -88,9 +91,9 @@ public sealed record Job
         Check(ApprovalPolicy is "never" or "on-request" or "on-failure" or "untrusted", "审批策略");
         Check(Sandbox is "read-only" or "workspace-write" or "danger-full-access", "沙箱");
         Check(Sandbox != "danger-full-access" || ApprovalPolicy != "never" || acknowledgeDanger, "危险权限确认");
-        Check(ThreadPolicy is "new" or "reuse" && Visibility is "desktop" or "open_on_manual_completion", "会话设置");
-        Check(QuotaPolicy is "stop" or "wait_and_resume" && MaxResumes is >= 0 and <= 10, "续跑策略");
-        Check(TimeoutSec is >= 15 and <= 86400 && Model is null or { Length: <= 128 }, "超时和模型");
+        Check(ThreadPolicy is "new" or "reuse" or "existing" && Visibility is "desktop" or "open_on_manual_completion", "会话设置");
+        Check(ThreadPolicy != "existing" || Guid.TryParseExact(TargetThreadId, "D", out _), "目标会话");
+        Check(Model is null or { Length: <= 128 }, "模型");
         Check(Effort is null or "" or "none" or "minimal" or "low" or "medium" or "high" or "xhigh", "推理强度");
         if (TriggerMode != "quota")
         {
@@ -111,15 +114,40 @@ public sealed record Job
         Check(quota.OnQuotaUnknown is "wait" or "skip" && quota.OnInsufficient is "wait" or "skip", "额度等待策略");
         return this with { Id = string.IsNullOrEmpty(Id) ? Wire.Id() : Wire.Id(Id), Name = Name.Trim(),
             Cwd = Path.GetFullPath(Cwd!), Model = string.IsNullOrWhiteSpace(Model) ? null : Model.Trim(),
+            TargetThreadId = ThreadPolicy == "existing" ? Wire.Id(TargetThreadId!) : null,
             Effort = string.IsNullOrEmpty(Effort) ? null : Effort };
     }
 }
 
 public sealed record JobRow(Job Job, string SchedulerState, string? SchedulerHash, string? SchedulerError,
     string? ThreadId, long UpdatedAt);
+public sealed record ModelInfo(string Id, string Name, string Description, bool IsDefault);
+public static class ModelCatalog
+{
+    public static ModelInfo[] Parse(JsonElement response)
+    {
+        var data = response.Node("data");
+        if (data.ValueKind != JsonValueKind.Array) throw new InvalidDataException("模型列表返回结构无效。");
+        var models = new List<ModelInfo>();
+        foreach (var item in data.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || item.Node("hidden").ValueKind == JsonValueKind.True) continue;
+            var id = (item.Text("model") ?? item.Text("id"))?.Trim();
+            if (string.IsNullOrEmpty(id) || id.Length > 128 || models.Any(model => model.Id == id)) continue;
+            var name = item.Text("displayName")?.Trim();
+            models.Add(new(id, string.IsNullOrEmpty(name) ? id : name,
+                item.Text("description")?.Trim() ?? "", item.Node("isDefault").ValueKind == JsonValueKind.True));
+        }
+        return models.ToArray();
+    }
+}
 public sealed record Run(string Id, string JobId, string JobName, string Source, long? SlotEpoch, string? FireKey,
     string Key, string Status, long StartedAt, long? FinishedAt, string? ThreadId, string? TurnId, string? Error,
-    string? ParentRunId, bool Late, long? Tokens, long? DurationMs, string PromptSha256, bool CancelRequested);
+    string? ParentRunId, bool Late, long? Tokens, long? DurationMs, string PromptSha256, bool CancelRequested)
+{
+    public bool CanRetry => Status is "failed" or "interrupted"
+        || Status == "cancelled" && Error == "timeout_or_shutdown" && TurnId is not null;
+}
 public sealed record Trigger(string JobId, long? DueEpoch = null, long? LastFiredEpoch = null, long NextCheckAt = 0,
     string Status = "pending", string? Reason = null, long? WaitStartedAt = null, long? LastCheckedAt = null,
     long EnabledAt = 0, bool Late = false, int WaitCount = 0, string? SnapshotHash = null);

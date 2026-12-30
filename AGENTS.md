@@ -88,7 +88,7 @@ WPF AppHost（服务层/白名单校验）
 2. **落盘意图**：写 `runs(status=starting)`（含 `run_key`、`prompt_sha256`、fingerprint、`worker_pid`）。
 3. **建会话**：`thread/start` → `thread/name/set`（`"<任务名> · yyyy-MM-dd HH:mm"`）。
 4. **发消息**：`turn/start`（`clientUserMessageId=runId`），流式写日志。
-5. **终态映射**（只看结构化字段）：`completed` → `completed` 并保存最终回复；`failed` 且 `codexErrorInfo=="usageLimitExceeded"` → 额度策略处理；`failed` 其他 → `failed`；`interrupted` → `cancelled`；超时 → `turn/interrupt`，无法确认则 `uncertain`。
+5. **终态映射**（只看结构化字段）：`completed` → `completed` 并保存最终回复；`failed` 且 `codexErrorInfo=="usageLimitExceeded"` → `quota_exhausted`；其他失败 → `failed`；确认中断 → `cancelled`，结果无法确认 → `uncertain`。
 6. **收尾**：`thread/read` 校验持久化；记录 thread/turn/token/耗时；释放锁；可选深链打开桌面会话。
 7. **崩溃恢复**：进程不存在的 `starting/running/waiting_quota` 在下次启动标 `uncertain`/`interrupted`；校验 PID+启动时间+exe 路径防误杀，不自动重发。
 
@@ -140,7 +140,7 @@ catch_up_window_sec, max_wait_sec, on_quota_unknown: wait|skip
 - 命名空间：`\CodexTaskManager\`；任务名 `CTM_<jobGuid>`；显示名与任务名解耦。
 - 所有权标记：任务 XML 描述/作者含 `CTM:v1 job=<uuid> schema=<n>`；只修改/删除带匹配标记的任务；同名无标记任务视为冲突报告。
 - 期望态来自 `jobs`；通过 COM 读写；更新为**整份替换**（不追加触发器）。
-- 任务设置：`MultipleInstancesPolicy=IgnoreNew`、`StartWhenAvailable=true`、`ExecutionTimeLimit`=任务超时+宽限、一次性任务 `EndBoundary`+`DeleteExpiredTaskAfter=PT0S`、当前用户交互会话、不存密码、不注册 SYSTEM。
+- 任务设置：`MultipleInstancesPolicy=IgnoreNew`、`StartWhenAvailable=true`、执行任务的 `ExecutionTimeLimit=PT0S`、一次性任务 `EndBoundary`+`DeleteExpiredTaskAfter=PT0S`、当前用户交互会话、不存密码、不注册 SYSTEM。
 - 原子更新：备份 XML → 注册 staging 任务并校验 → 删除旧任务 → 重命名 staging → 更新 `scheduler_state/scheduler_hash`；失败回滚或标 `error`，不留半状态；“同步中”先禁用未来触发，运行中任务先取消再替换。
 - 对账 Reconcile：启动时、变更后、每日、doctor；修复缺失、重写被改动 XML、清理带标记孤儿；结果写 `scheduler_sync_log`（不进 `runs`）。
 - 遗留任务（如根目录 `Codex_DailyReview_20261230_0030`）：doctor 发现并提示迁移/接管，需用户确认；不按前缀自动删除。
@@ -168,7 +168,7 @@ catch_up_window_sec, max_wait_sec, on_quota_unknown: wait|skip
 
 ## 4. 数据模型（SQLite）
 
-- **jobs**：`id(uuid), name, enabled, trigger_mode, schedule(JSON), quota_config(JSON), cwd, model, effort, approval_policy, sandbox, prompt/prompt_path, prompt_sha256, timeout_sec, thread_policy(new|reuse), thread_id, visibility, retry_policy, quota_policy, max_resumes, limit_id, scheduler_state(pending|registered|error), scheduler_hash, last_sync_at, created_at, updated_at`
+- **jobs**：`id(uuid), name, enabled, trigger_mode, schedule(JSON), quota_config(JSON), cwd, model, effort, approval_policy, sandbox, prompt/prompt_path, prompt_sha256, thread_policy(new|reuse|existing), target_thread_id, thread_id, visibility, limit_id, scheduler_state(pending|registered|error), scheduler_hash, last_sync_at, created_at, updated_at`
 - **runs**：`run_id, job_id, source, slot_epoch, fire_key, run_key UNIQUE, planned_at, started_at, finished_at, status, thread_id, turn_id, error_code, tokens, duration_ms, prompt_sha256, fingerprint, worker_pid, worker_started_at, log_path, final_path, parent_run_id`
 - **attempts**：`(failed_turn_id, client_message_id) PK, run_id, fingerprint, state(attempted|acknowledged|uncertain), created_at`
 - **trigger_state**：`job_id PK, due_epoch, last_fired_epoch, next_check_at, last_status, last_reason, last_check_at, wait_started_at, wait_count, last_snapshot_hash, enabled_at`
@@ -183,7 +183,7 @@ catch_up_window_sec, max_wait_sec, on_quota_unknown: wait|skip
 
 ### 5.1 桥接协议
 - `invoke {v:1,id,method,params}` → `result {id,ok,data|error}`；宿主推送 `event {topic,payload}`。
-- 方法（白名单）：`jobs.*`（list/get/save/delete/setEnabled/runNow/cancelRun）、`scheduler.status/reconcile/repair`、`runs.list/get/cancel/retryOnce/openLogFolder`、`logs.subscribe/unsubscribe`（宿主 80–120ms 批处理流式）、`quota.read/latest`、`doctor.run/summary`、`shell.openThread/openExternal`、`desktop.refresh`（二次确认）、`dialog.pickFolder/pickExportPath`、`app.bootstrap/info`。
+- 方法（白名单）：`jobs.*`（list/get/save/delete/setEnabled/runNow/cancelRun）、`scheduler.status/reconcile/repair`、`runs.list/get/cancel/retryOnce/openLogFolder`、`logs.subscribe/unsubscribe`（宿主 80–120ms 批处理流式）、`quota.read/latest`、`models.list`、`doctor.run/summary`、`shell.openThread/openExternal`、`desktop.refresh`（二次确认）、`dialog.pickFolder/pickExportPath`、`app.bootstrap/info`。
 - 事件：`job.updated`、`run.status`、`run.log`、`quota.updated`、`scheduler.sync`、`toast`、`theme.changed`。
 - 启动 `app.bootstrap` 拉全量状态；刷新/崩溃重载后幂等恢复；所有入参宿主校验；前端无文件/进程/注册表权限。
 
@@ -203,8 +203,8 @@ catch_up_window_sec, max_wait_sec, on_quota_unknown: wait|skip
 1. **创建/修改任务**：校验表单 → 写 `jobs(scheduler_state=pending)` → SchedulerService 原子注册/更新 → 成功置 `registered`，失败 `error` 且在 UI 展示，不影响旧任务或明确禁用。
 2. **计划触发**：Task Scheduler 启动 `run --job --source schedule` → 计算 `slot_epoch`，`run_key` 去重 → 锁 → 预检（含额度 gate）→ AppServer 建会话+turns → 流式日志 → 终态 → 记录/深链。
 3. **额度触发**：看门狗/Agent → QuotaReader 快照 → 判定器 → 条件满足且未发过 → `quota_fires` 落盘 → 启动 run（`--source quota --fire-key`）→ 正常执行；不满足则更新 `next_check_at`，到点再评估。
-4. **额度耗尽续跑**：turn failed 且 `codexErrorInfo=usageLimitExceeded`，若任务配置 `wait_and_resume` → 依据额度窗口等待、重查、attempts 去重与预算上限（默认 3）→ `thread/resume`+`turn/start` 固定续跑提示；不确定立即停。
-5. **取消/超时**：发 `turn/interrupt`，等待确认；失败标 `uncertain`，不自动重试。
+4. **额度耗尽**：turn failed 且 `codexErrorInfo=usageLimitExceeded`，写入 `quota_exhausted` 并保留会话。下次额度触发依据新窗口及任务绑定开启新轮次。
+5. **主动取消**：发 `turn/interrupt`，等待确认；结果不确定时标 `uncertain`。
 6. **崩溃恢复**：清理死进程记录/孤儿锁，保留不确定标记阻止发送。
 7. **DOCTOR**：只读探测引擎/握手/额度/契约/计划任务/桌面 IPC，输出可复制报告；`quota_degraded` 或协议不兼容时切换 Runner 或阻断对应功能。
 
@@ -244,15 +244,17 @@ CodexTaskManager/
 | **M2 调度与防污染** | SchedulerService（命名空间/标记/原子更新/对账/备份/遗留迁移）、run_key 去重、崩溃恢复、保留策略、`doctor --scheduler` |
 | **M3 前端** | WPF+WebView2 壳、桥接协议、任务/运行/诊断/设置页、实时日志虚拟化、主题与打包、WebView2 运行时检测 |
 | **M4 额度触发** | QuotaEvaluator、QuotaAgent/看门狗任务、quota_config UI、schedule_with_quota_gate、quota 账本与通知、额度页 |
-| **M5 增强** | `thread/resume` 复用会话、额度耗尽续跑（attempts/预算/限流桶）、DesktopBridge 探测、深链/刷新桌面端、Web 面板可选 |
+| **M5 增强** | `thread/resume` 复用会话、绑定未归档会话、额度不足终态、DesktopBridge 探测、深链/刷新桌面端、Web 面板可选 |
 
 ---
 
 ## 9. 测试与验收
 
+已有会话通过任务里显式保存的会话 ID 绑定。列表只读查询当前账号的未归档会话，发送前核对目标与最近轮次状态，使用任务提示词创建新轮次。回归测试验证轮次超过旧时限仍能完成，额度耗尽会终止本次运行。
+
 **单元/集成（C#）**
 - AppServerClient：分帧、通知路由、超时、进程退出、协议缺字段拒绝。
-- 状态机：每终态映射、超时 interrupt、崩溃恢复 `uncertain`、去重槽位/`fire_key`、重试边界。
+- 状态机：每终态映射、取消 interrupt、崩溃恢复 `uncertain`、去重槽位/`fire_key`、重试边界。
 - 额度判定：耗尽→重置→确认触发一次；多桶未指定拒绝；`ordinaryUsageAllowed` false/null；字段缺失；时钟过期；关机补触发宽限；`unknown` 不触发。
 - 调度治理：创建/改名/删除不残留；XML 漂移修复；非自有任务不碰；原子更新失败回滚；卸载清理。
 - 保留与锁：过期清理、PID 复用保护、孤儿锁回收。

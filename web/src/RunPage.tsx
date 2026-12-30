@@ -6,6 +6,13 @@ import {copyText, invoke, listen} from './bridge';
 import {Choice} from './Choice';
 import {active, date, status, type LogEvent, type Run} from './types';
 
+const errorDetails: Record<string,string> = {
+  run_timeout:'达到单轮运行时限', timeout_or_shutdown:'旧版运行时限或进程停止',
+  worker_shutdown:'运行进程正在关闭', requested_cancel:'用户已请求取消',
+  usageLimitExceeded:'额度不足，本次运行已结束', quota_wait_ended:'旧版额度等待已结束', target_thread_unavailable:'目标会话已归档、删除或不可访问',
+  thread_busy:'目标会话仍有轮次在运行'
+};
+
 const ReactMarkdown = lazy(() => import('react-markdown'));
 
 export function Badge({value}:{value:string}) {
@@ -68,11 +75,11 @@ function RunDetails({run,action}:{run:Run; action:(method:string,params:object,s
     <div className="detail-metrics"><div><small>耗时</small><strong>{run.durationMs===null?'—':(run.durationMs/1000).toFixed(1)+' 秒'}</strong></div>
       <div><small>Token</small><strong>{run.tokens?.toLocaleString()??'—'}</strong></div>
       <div><small>计划槽位</small><strong>{date(run.slotEpoch)}</strong></div></div>
-    {run.error && <p className="muted run-error">状态详情 · <code>{run.error}</code></p>}
+    {run.error && <p className="muted run-error">{errorDetails[run.error] ?? '状态详情'} · <code>{run.error}</code></p>}
     <div className="row run-actions">
       {run.threadId && <Button icon={<ArrowUpRight20Regular/>} onClick={()=>void action('shell.openThread',{id:run.id})}>打开 Codex 会话</Button>}
       {active(run) && <Button disabled={run.cancelRequested} onClick={()=>void action('runs.cancel',{id:run.id},'取消请求已提交')}>取消运行</Button>}
-      {['failed','interrupted'].includes(run.status) && <Button onClick={()=>void action('runs.retryOnce',{id:run.id},'重试已提交')}>重试一次</Button>}
+      {(run.canRetry ?? ['failed','interrupted'].includes(run.status)) && <Button onClick={()=>void action('runs.retryOnce',{id:run.id},'重试已提交')}>重试一次</Button>}
       <Button icon={<FolderOpen20Regular/>} onClick={()=>void action('runs.openLogFolder',{id:run.id})}>日志目录</Button>
     </div>
     <div className="tabs" role="tablist" aria-label="运行输出">{([['log','实时日志'],['reply','最终回复']] as const).map(([key,name])=><button type="button" role="tab"

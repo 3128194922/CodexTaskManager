@@ -131,7 +131,7 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
         if (request.ParentRunId is not null)
         {
             var parent = store.Run(request.ParentRunId);
-            if (request.Source != "manual" || parent?.JobId != jobId || parent.Status is not ("failed" or "interrupted"))
+            if (request.Source != "manual" || parent?.JobId != jobId || !parent.CanRetry)
                 throw new InvalidOperationException("仅可重试同一任务中确认失败或中断的运行。");
         }
 
@@ -223,32 +223,38 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
             await Task.Delay(40, ct);
         }
         if (owner?.Status != "starting" || owner.Source == source || owner.Source == "quota") return null;
-        var timeout = store.Job(jobId)?.Job.TimeoutSec ?? 15;
-        try { return await store.Paths.LockAsync(jobLock, ct, timeout + 30); }
-        catch (TimeoutException) { return null; }
+        return await store.Paths.LockAsync(jobLock, ct, seconds: null);
     }
 
     private async Task<RunOutcome> ExecuteAsync(JobRow row, RunRequest request, string id, CancellationToken shutdown)
     {
         var job = row.Job;
         var watch = Stopwatch.StartNew();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         using var done = new CancellationTokenSource();
-        deadline.CancelAfter(TimeSpan.FromSeconds(job.TimeoutSec));
-        var monitor = MonitorCancelAsync(id, done.Token, deadline);
-        string? thread = null, turn = null, errorCode = null, attempt = null;
+        var monitor = MonitorCancelAsync(id, done.Token, lifetime);
+        string? thread = null, turn = null, errorCode = null;
         var status = "failed";
         var ambiguous = false;
         var display = new StringBuilder();
         long? tokens = null;
         AppServer? server = null;
         RunLog? log = null;
+        FileStream? threadLease = null;
         try
         {
             log = new(store.Paths, id);
             log.Info($"运行已登记 · {request.Source}");
-            var ct = deadline.Token;
+            var ct = lifetime.Token;
             _ = job.Validate(true);
+            var resume = job.ThreadPolicy == "existing" ? job.TargetThreadId : job.ThreadPolicy == "reuse" ? row.ThreadId : null;
+            if (resume is not null) threadLease = store.Paths.TryLock("thread-" + Wire.Id(resume));
+            if (resume is not null && threadLease is null)
+            {
+                status = "blocked";
+                errorCode = "thread_busy";
+                return new(status, id, resume);
+            }
             CheckWritable(job.Cwd);
             var exe = locate?.Invoke() ?? EngineLocator.Locate(store.Settings().EnginePath);
             var auth = await EngineLocator.InspectAsync(exe, ct, "login", "status");
@@ -256,7 +262,17 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
             await Contract.EnsureAsync(store, exe, ct);
             server = await AppServer.OpenAsync(exe, false, ct);
             log.Info("App Server 已连接");
-            var resume = job.ThreadPolicy == "reuse" ? row.ThreadId : null;
+            if (job.ThreadPolicy == "existing")
+            {
+                var selected = await ThreadCatalog.FindAsync(server, resume!, ct);
+                if (selected is null || !await ThreadCatalog.IsIdleAsync(server, selected, ct))
+                {
+                    status = "blocked";
+                    errorCode = selected is null ? "target_thread_unavailable" : "thread_busy";
+                    log.Info(selected is null ? "目标会话已归档、删除或不可访问。" : "目标会话还有轮次在运行。");
+                    return new(status, id, resume);
+                }
+            }
             ambiguous = true;
             var created = resume is null ? await server.CallAsync("thread/start", new
             {
@@ -264,11 +280,20 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
                 sandbox = job.Sandbox, ephemeral = false
             }, ct) : await server.CallAsync("thread/resume", new
             {
-                threadId = resume, cwd = job.Cwd, model = job.Model, approvalPolicy = job.ApprovalPolicy, sandbox = job.Sandbox
+                threadId = resume, cwd = job.Cwd, model = job.Model, approvalPolicy = job.ApprovalPolicy,
+                sandbox = job.Sandbox, excludeTurns = true
             }, ct);
             thread = ReadId(created.Node("thread"), "id");
+            if (resume is not null && thread != resume) throw new InvalidDataException("App Server 返回了不同的会话。");
             store.Progress(id, "starting", thread, null);
             ambiguous = false;
+            threadLease ??= store.Paths.TryLock("thread-" + thread);
+            if (threadLease is null)
+            {
+                status = "blocked";
+                errorCode = "thread_busy";
+                return new(status, id, thread);
+            }
             if (resume is null)
             {
                 try
@@ -280,56 +305,26 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
             }
             if (job.ThreadPolicy == "reuse") store.SetThread(job.Id, thread);
 
-            var input = job.Prompt;
-            var messageId = id;
-            for (var count = 0; ; count++)
+            ct.ThrowIfCancellationRequested();
+            ambiguous = true;
+            var started = await server.CallAsync("turn/start", new
             {
-                ct.ThrowIfCancellationRequested();
-                turn = null;
-                display.Clear();
-                ambiguous = true;
-                var started = await server.CallAsync("turn/start", new
-                {
-                    threadId = thread, clientUserMessageId = messageId, effort = job.Effort,
-                    input = new[] { new { type = "text", text = input, text_elements = Array.Empty<object>() } }
-                }, ct, 30);
-                turn = ReadId(started.Node("turn"), "id");
-                store.Progress(id, "running", thread, turn);
-                if (attempt is not null) { store.AttemptState(attempt, "acknowledged"); attempt = null; }
-                log.Info($"轮次 {turn} 已开始");
-                var end = await ObserveAsync(server, thread, turn, log, display,
-                    value => tokens = value, ct);
-                if (end.Status == "approval")
-                {
-                    status = await InterruptAsync(server, thread, turn, log, display) switch
-                    {
-                        "cancelled" => "blocked", var confirmed => confirmed
-                    };
-                    errorCode = "server_request_requires_user";
-                    ambiguous = status == "uncertain";
-                    break;
-                }
-                ambiguous = false;
-                status = end.Status;
-                errorCode = end.Reason;
-                if (end.Reason != "usageLimitExceeded" || job.QuotaPolicy != "wait_and_resume" || count >= job.MaxResumes) break;
-
-                store.Progress(id, "waiting_quota", thread, turn);
-                log.Info("额度已耗尽，等待下一次确认");
-                if (!await WaitForQuotaAsync(job.Quota, ct)) break;
-                messageId = Wire.Id();
-                if (!store.RecordAttempt(id, turn, messageId, Wire.Hash(job.Prompt + "\n" + thread + "\n" + turn)))
-                {
-                    status = "uncertain";
-                    errorCode = "duplicate_resume_attempt";
-                    break;
-                }
-                attempt = messageId;
-                ambiguous = true;
-                await server.CallAsync("thread/resume", new { threadId = thread, cwd = job.Cwd, model = job.Model,
-                    approvalPolicy = job.ApprovalPolicy, sandbox = job.Sandbox }, ct);
-                input = "请继续完成当前会话中尚未完成的原任务。从已有进度继续，避免重复已经完成的操作。";
+                threadId = thread, clientUserMessageId = id, effort = job.Effort,
+                input = new[] { new { type = "text", text = job.Prompt, text_elements = Array.Empty<object>() } }
+            }, ct, 30);
+            turn = ReadId(started.Node("turn"), "id");
+            store.Progress(id, "running", thread, turn);
+            log.Info($"轮次 {turn} 已开始");
+            var end = await ObserveAsync(server, thread, turn, log, display, value => tokens = value, ct);
+            if (end.Status == "approval")
+            {
+                end = await InterruptAsync(server, thread, turn, log, display);
+                if (end.Status is "cancelled" or "uncertain")
+                    end = new(end.Status == "cancelled" ? "blocked" : "uncertain", "server_request_requires_user");
             }
+            ambiguous = end.Status == "uncertain";
+            status = end.Status;
+            errorCode = end.Reason;
 
             if (status is "completed" or "failed" or "cancelled" or "blocked")
             {
@@ -342,12 +337,15 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
         }
         catch (OperationCanceledException)
         {
-            errorCode = store.IsCancelled(id) ? "requested_cancel" : "timeout_or_shutdown";
-            status = ambiguous
-                ? (server is not null && thread is not null && turn is not null && attempt is null
-                    ? await InterruptAsync(server, thread, turn, log!, display) : "uncertain")
-                : "cancelled";
-            if (status == "completed") log?.Final(display.ToString());
+            errorCode = store.IsCancelled(id) ? "requested_cancel" : "worker_shutdown";
+            log?.Info($"运行停止 · {errorCode}");
+            var observed = ambiguous
+                ? (server is not null && thread is not null && turn is not null
+                    ? await InterruptAsync(server, thread, turn, log!, display) : new TurnEnd("uncertain"))
+                : new TurnEnd("cancelled");
+            status = observed.Status;
+            errorCode = observed.Reason ?? errorCode;
+            if (status == "completed") { errorCode = null; log?.Final(display.ToString()); }
         }
         catch (RpcError rpc)
         {
@@ -368,13 +366,12 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
             catch (Microsoft.Data.Sqlite.SqliteException) { }
             if (server is not null)
                 try { await server.DisposeAsync(); } catch (IOException) { }
-            if (attempt is not null) store.AttemptState(attempt, ambiguous ? "uncertain" : "acknowledged");
             store.Finish(id, status, errorCode, tokens, watch.ElapsedMilliseconds);
             if (request.FireKey is not null)
                 store.MarkFire(job.Id, request.FireKey, status == "uncertain" ? "uncertain" : "completed", id);
             try { log?.Info($"\n终态 {status}{(errorCode is null ? "" : $" · {errorCode}")}"); }
             catch (IOException) { }
-            finally { log?.Dispose(); }
+            finally { log?.Dispose(); threadLease?.Dispose(); }
         }
         if (status == "completed" && thread is not null && request.Source == "manual"
             && job.Visibility == "open_on_manual_completion")
@@ -400,21 +397,6 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
         using var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
     }
 
-    private async Task<bool> WaitForQuotaAsync(QuotaConfig config, CancellationToken ct)
-    {
-        var end = Wire.Now + config.MaxWaitSec;
-        while (Wire.Now < end)
-        {
-            var decision = QuotaEvaluator.Evaluate(await quota.ReadAsync(ct), config, Wire.Now, threshold: false);
-            if (decision.Ready) return true;
-            if (decision.Status == "auth_required" || (decision.Status is "unknown" or "stale" && config.OnQuotaUnknown == "skip"))
-                return false;
-            var pause = Math.Min(end, decision.Next(Wire.Now)) - Wire.Now;
-            if (pause > 0) await Task.Delay(TimeSpan.FromSeconds(pause), ct);
-        }
-        return false;
-    }
-
     private sealed record TurnEnd(string Status, string? Reason = null);
     private static async Task<TurnEnd> ObserveAsync(AppServer server, string thread, string turn, RunLog log,
         StringBuilder display, Action<long> tokenUsage, CancellationToken ct, bool interrupting = false)
@@ -422,9 +404,8 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
         var fallback = new StringBuilder();
         while (await server.Events.WaitToReadAsync(ct))
         {
-            while (server.Events.TryRead(out var envelope))
+            while (!ct.IsCancellationRequested && server.Events.TryRead(out var envelope))
             {
-                ct.ThrowIfCancellationRequested();
                 var method = envelope.Text("method");
                 var body = envelope.Node("params");
                 if (envelope.Has("id", out _))
@@ -461,10 +442,12 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
                 {
                     "completed" => new("completed"),
                     "interrupted" => new("cancelled"),
-                    "failed" => new("failed", ErrorReason(completed)),
+                    "failed" when QuotaExceeded(completed) => new("quota_exhausted", "usageLimitExceeded"),
+                    "failed" => new("failed", "turn_failed"),
                     _ => new("uncertain", "unknown_turn_status")
                 };
             }
+            ct.ThrowIfCancellationRequested();
         }
         return new("uncertain", "notification_stream_ended");
     }
@@ -475,31 +458,30 @@ public sealed class Runner(Store store, QuotaReader quota, Func<string>? locate 
         if (length > 0) buffer.Append(value.AsSpan(0, length));
     }
 
-    private static string ErrorReason(JsonElement turn)
+    private static bool QuotaExceeded(JsonElement turn)
     {
         var info = turn.Node("error").Node("codexErrorInfo");
-        if ((info.ValueKind == JsonValueKind.String && info.GetString() == "usageLimitExceeded")
-            || info.Has("usageLimitExceeded", out _)) return "usageLimitExceeded";
-        return "turn_failed";
+        return (info.ValueKind == JsonValueKind.String && info.GetString() == "usageLimitExceeded")
+            || info.Has("usageLimitExceeded", out _);
     }
 
     private static string ReadId(JsonElement element, string key) => element.Text(key) is string value
         && Guid.TryParseExact(value, "D", out var id) ? id.ToString("D")
             : throw new InvalidDataException($"App Server 标识无效：{key}");
 
-    private static async Task<string> InterruptAsync(AppServer server, string thread, string turn, RunLog log, StringBuilder display)
+    private static async Task<TurnEnd> InterruptAsync(AppServer server, string thread, string turn, RunLog log, StringBuilder display)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
-            await server.CallAsync("turn/interrupt", new { threadId = thread, turnId = turn }, deadline.Token, 8);
-            var observed = await ObserveAsync(server, thread, turn, log, display, _ => { }, deadline.Token, true);
-            return observed.Status;
+            try { await server.CallAsync("turn/interrupt", new { threadId = thread, turnId = turn }, deadline.Token, 8); }
+            catch (RpcError) { } // The turn may have completed before the interrupt reached the server.
+            return await ObserveAsync(server, thread, turn, log, display, _ => { }, deadline.Token, true);
         }
         catch (Exception error) when (error is IOException or TimeoutException or OperationCanceledException
             or System.Threading.Channels.ChannelClosedException or JsonException or InvalidOperationException)
         {
-            return "uncertain";
+            return new("uncertain");
         }
     }
 }

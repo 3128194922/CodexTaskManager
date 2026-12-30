@@ -56,11 +56,21 @@ for (const deviceScaleFactor of [1.25,1.5]) {
 await session.send('Emulation.clearDeviceMetricsOverride');
 await options.getByRole('option',{name:'high',exact:true}).click();
 await expect(effort).toHaveText('high');
+const verifyThreadPicker = process.env.CTM_VERIFY_THREAD_PICKER === '1';
+if (verifyThreadPicker) {
+  await editor.getByRole('button',{name:'权限与会话'}).click();
+  await editor.getByRole('combobox',{name:'会话策略'}).click();
+  await page.getByRole('option',{name:'选择未归档会话',exact:true}).click();
+  await expect(editor.getByRole('button',{name:'搜索',exact:true})).toBeEnabled({timeout:20000});
+  await editor.getByRole('combobox',{name:'目标会话'}).click();
+  await expect.poll(()=>page.getByRole('listbox').getByRole('option').count()).toBeGreaterThan(1);
+  await page.keyboard.press('Escape');
+}
 await editor.getByRole('button',{name:'关闭编辑'}).click();
 await expect(editor).toBeHidden();
 expect(errors).toEqual([]);
 expect(requests.filter(url=>!url.startsWith('https://app.local/'))).toEqual([]);
-await writeFile(join(output,'webview-evidence.json'),JSON.stringify({passed:true,devicePixelRatio,emulatedRatios,sideBySideEditor:true,darkDropdown:true,
+await writeFile(join(output,'webview-evidence.json'),JSON.stringify({passed:true,devicePixelRatio,emulatedRatios,sideBySideEditor:true,darkDropdown:true,threadPickerVerified:verifyThreadPicker,
   origin:'https://app.local',externalRequests:0,pageErrors:0},null,2));
 console.log('PASS native WebView2 editor, host storage, themes, local requests and CSP');
 await browser.close();

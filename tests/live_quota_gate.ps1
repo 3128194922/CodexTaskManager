@@ -35,7 +35,7 @@ $start = $base.AddMinutes($ahead).ToString('yyyy-MM-ddTHH:mm')
 $job = @{
     id = $jobId; name = 'CTM acceptance gate (live)'; cwd = $output
     prompt = 'This is a gated acceptance fixture. Reply CTM_GATE_MUST_NOT_RUN.'
-    triggerMode = 'schedule_with_quota_gate'; approvalPolicy = 'never'; sandbox = 'read-only'; timeoutSec = 120
+    triggerMode = 'schedule_with_quota_gate'; approvalPolicy = 'never'; sandbox = 'read-only'
     schedule = @{kind='once';localStart=$start;catchUpSec=900}
     quota = @{limitId=$bucketNames[0];kind='remaining_at_least';window='both';remainingPercent=100;maxWaitSec=60}
 }

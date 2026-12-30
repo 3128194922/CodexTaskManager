@@ -184,11 +184,6 @@ public sealed class Store
         """, Wire.Id(id)) == 1;
     public bool IsCancelled(string id) => Read("SELECT cancel_requested FROM runs WHERE id=$p0",
         r => r.GetBoolean(0), id).SingleOrDefault();
-    public bool RecordAttempt(string id, string turn, string message, string fingerprint) => Write("""
-        INSERT INTO attempts VALUES($p0,$p1,$p2,$p3,'attempted',$p4) ON CONFLICT DO NOTHING
-        """, turn, message, id, fingerprint, Wire.Now) == 1;
-    public void AttemptState(string message, string state) =>
-        Write("UPDATE attempts SET state=$p1 WHERE client_message_id=$p0", message, state);
 
     // The exclusive job lease is the liveness authority. Recovery never terminates a PID from the database.
     public void RecoverJob(string id)

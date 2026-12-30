@@ -144,7 +144,7 @@ public sealed class Scheduler(Store store, Launcher launcher)
         if (schedule.Kind == "weekly")
             trigger.Add(E("ScheduleByWeek", new object[] { E("WeeksInterval", 1),
                 E("DaysOfWeek", schedule.Days!.Distinct().Order().Select(day => E(((DayOfWeek)day).ToString(), ""))) }));
-        return Xml(Marker(job.Id), sid, [trigger], 2 * job.TimeoutSec + 120, schedule.Kind == "once",
+        return Xml(Marker(job.Id), sid, [trigger], 0, schedule.Kind == "once",
             ["run", "--job", job.Id, "--source", "schedule", "--revision", job.Revision]);
     }
 

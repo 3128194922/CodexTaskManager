@@ -26,8 +26,9 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
             ("quota contract, reset, staleness, catch-up, and cooldown", QuotaAsync),
             ("App Server framing, allowlist, malformed handshake, exit and timeout", ProtocolAsync),
             ("terminal reply, tokens, slot deduplication, and reuse", RunnerAsync),
+            ("select an unarchived conversation and send a new prompt on quota trigger", ExistingThreadAsync),
             ("cancellation, approval, unknown completion, and missing turn acknowledgement", CancelAsync),
-            ("usage exhaustion, resume budget, and attempt ledger", ResumeAsync),
+            ("completed and quota-exhausted endings without a run deadline", AutomaticEndingsAsync),
             ("job lease, explicit retry, crash recovery, and retention", LedgerAsync),
             ("direct quota agent fire and same-window deduplication", DirectAgentAsync),
             ("quota gate waits then fires same slot, or expires without a model", GateAsync)
@@ -54,7 +55,7 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
     private static Job Make(Runtime runtime, string prompt = "OK", string mode = "schedule") => new Job
     {
         Id = Wire.Id(), Name = "CTM test", Cwd = runtime.Store.Paths.Root, Prompt = prompt, TriggerMode = mode,
-        ApprovalPolicy = "never", Sandbox = "read-only", TimeoutSec = 25,
+        ApprovalPolicy = "never", Sandbox = "read-only",
         Schedule = new("once", DateTime.Now.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm"))
     }.Validate(false);
 
@@ -156,25 +157,31 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
         await using (var server = await AppServer.OpenAsync(executable, true, Ct))
         {
             Equal("desktop fixture", server.UserAgent);
-            Require((await server.CallAsync("model/list", null, Ct)).Has("data", out _), "response missing");
+            var models = ModelCatalog.Parse(await server.CallAsync("model/list", new { }, Ct));
+            Equal(1, models.Length);
+            Equal("gpt-6.2-sol", models[0].Id);
+            Equal("GPT-6.2-Sol", models[0].Name);
+            Equal("fixture model", models[0].Description);
             await Throws<InvalidOperationException>(() => server.CallAsync("turn/start", null, Ct));
             await Throws<InvalidOperationException>(() => server.CallAsync("account/login/start", null, Ct));
         }
+        var catalogRuntime = New();
+        Equal("GPT-6.2-Sol", (await catalogRuntime.ModelsAsync(Ct)).Single().Name);
         await Mode("bad-init", () => Throws<InvalidDataException>(() => AppServer.OpenAsync(executable, true, Ct)));
         await Mode("timeout", async () =>
         {
             await using var server = await AppServer.OpenAsync(executable, true, Ct);
-            await Throws<TimeoutException>(() => server.CallAsync("model/list", null, Ct, 1));
+            await Throws<TimeoutException>(() => server.CallAsync("model/list", new { }, Ct, 1));
         });
         await Mode("exit", async () =>
         {
             await using var server = await AppServer.OpenAsync(executable, true, Ct);
-            await Throws<IOException>(() => server.CallAsync("model/list", null, Ct, 3));
+            await Throws<IOException>(() => server.CallAsync("model/list", new { }, Ct, 3));
         });
         await Mode("oversize", async () =>
         {
             await using var server = await AppServer.OpenAsync(executable, true, Ct);
-            await Throws<InvalidDataException>(() => server.CallAsync("model/list", null, Ct, 5));
+            await Throws<InvalidDataException>(() => server.CallAsync("model/list", new { }, Ct, 5));
         });
     }
 
@@ -221,11 +228,6 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
         Require(r.Store.Cancel(r.Store.ActiveRun(hung.Id)!), "cancel request missing");
         Equal("cancelled", (await pending).Status);
         Equal(1, r.Store.Runs(jobId: hung.Id).Length);
-        var timeout = Make(r, "HANG") with { TimeoutSec = 15 };
-        Persist(r, timeout);
-        var timedOut = await r.Runner.RunAsync(new(timeout.Id), Ct);
-        Equal("cancelled", timedOut.Status);
-        Equal("timeout_or_shutdown", r.Store.Run(timedOut.Id!)?.Error);
         var approval = Make(r, "APPROVAL");
         Persist(r, approval);
         var blocked = await r.Runner.RunAsync(new(approval.Id), Ct);
@@ -240,21 +242,56 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
         }
     }
 
-    private async Task ResumeAsync()
+    private async Task ExistingThreadAsync()
     {
         var r = New();
-        var job = Make(r, "EXHAUST") with { QuotaPolicy = "wait_and_resume", MaxResumes = 1 };
+        var page = await r.ThreadsAsync(null, null, Ct);
+        Require(page.Data.Any(thread => thread.Id == FakeServer.ExistingThread), "unarchived thread missing");
+        var job = Make(r, "新提示词", "quota") with
+        {
+            ThreadPolicy = "existing", TargetThreadId = FakeServer.ExistingThread, Quota = new(RemainingPercent: 50)
+        };
+        Persist(r, job);
+        var snapshot = Snapshot(0);
+        r.Store.SaveQuota(snapshot);
+        var decision = QuotaEvaluator.Evaluate(snapshot, job.Quota, Wire.Now);
+        var key = QuotaEvaluator.FireKey(job.Quota, decision, null, Wire.Now)!;
+        Require(r.Store.Claim(job.Id, key), "quota trigger not claimed");
+        var result = await r.Runner.RunAsync(new(job.Id, "quota", FireKey: key), Ct);
+        Equal("completed", result.Status);
+        Equal(FakeServer.ExistingThread, result.ThreadId);
+        var unavailable = Make(r) with { ThreadPolicy = "existing", TargetThreadId = Wire.Id() };
+        await Throws<ArgumentException>(() => r.SaveAsync(unavailable, false, Ct));
+        Persist(r, unavailable);
+        var unavailableRun = await r.Runner.RunAsync(new(unavailable.Id), Ct);
+        Equal("target_thread_unavailable", r.Store.Run(unavailableRun.Id!)?.Error);
+        var busy = Make(r) with { ThreadPolicy = "existing", TargetThreadId = FakeServer.BusyThread };
+        Persist(r, busy);
+        var busyRun = await r.Runner.RunAsync(new(busy.Id), Ct);
+        Equal("thread_busy", r.Store.Run(busyRun.Id!)?.Error);
+    }
+
+    private async Task AutomaticEndingsAsync()
+    {
+        var r = New();
+        var oldConfig = Wire.Encode(Make(r, "EXHAUST"));
+        var job = Wire.Decode<Job>(oldConfig.Insert(1, "\"quotaPolicy\":\"wait_and_resume\",\"maxResumes\":3,\"timeoutSec\":1800,"));
         Persist(r, job);
         r.Store.SaveQuota(Snapshot(0));
         var result = await r.Runner.RunAsync(new(job.Id), Ct);
-        Equal("completed", result.Status);
+        Equal("quota_exhausted", result.Status);
+        Equal("usageLimitExceeded", r.Store.Run(result.Id!)?.Error);
+        Require(result.ThreadId is not null, "quota exhaustion must preserve the conversation");
         using var db = Open(r);
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT count(*) FROM attempts WHERE state='acknowledged'";
-        Equal(1L, cmd.ExecuteScalar());
-        var zero = Make(r, "EXHAUST") with { QuotaPolicy = "wait_and_resume", MaxResumes = 0 };
-        Persist(r, zero);
-        Equal("failed", (await r.Runner.RunAsync(new(zero.Id), Ct)).Status);
+        cmd.CommandText = "SELECT count(*) FROM attempts";
+        Equal(0L, cmd.ExecuteScalar());
+        var slow = Make(r, "SLOW_COMPLETE") with { LegacyTimeoutSec = 15 };
+        Persist(r, slow);
+        var completed = await r.Runner.RunAsync(new(slow.Id, "schedule", Revision: slow.Revision), Ct);
+        Equal("completed", completed.Status);
+        Require(r.Store.Run(completed.Id!)?.DurationMs > 15_000, "fixture did not exceed the old deadline");
+        Require(File.Exists(r.Store.Paths.Log(completed.Id!, "md")), "completed reply was not written");
     }
 
     private async Task LedgerAsync()
@@ -275,8 +312,12 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
             }
             finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
         }
-        r.Store.Recover();
-        Equal("uncertain", r.Store.Runs().Single().Status);
+        // Windows can signal process exit before releasing the exclusive job lease.
+        await Until(() =>
+        {
+            r.Store.Recover();
+            return r.Store.Runs(jobId: job.Id).Single().Status == "uncertain";
+        });
         Equal("blocked", (await r.Runner.RunAsync(new(job.Id, "schedule", Revision: job.Revision), Ct)).Status);
         var reusedPid = Make(r);
         Persist(r, reusedPid);
@@ -371,6 +412,7 @@ internal sealed class AcceptanceSuite(Func<string?, Runtime> fixture, string exe
             await r.Scheduler.ReconcileAsync(true, Ct);
             Equal("skipped_missed", r.Store.Runs(jobId: missed.Id).Single().Status);
             dynamic task = folder.GetTask(name);
+            Equal("PT0S", (string)task.Definition.Settings.ExecutionTimeLimit);
             task.Enabled = false;
             var drift = await r.Scheduler.ReconcileAsync(false, Ct);
             Equal("drift", drift.Items.Single(item => item.Name == name).Status);

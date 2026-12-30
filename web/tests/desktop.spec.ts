@@ -4,7 +4,7 @@ import {defaults,newJob,type Job,type JobRow,type Run,type State} from '../src/t
 const now=Math.floor(Date.now()/1000);
 const initial=newJob();
 const jobs:JobRow[]=[
-  {job:{...initial,id:'f451ddaa-02f0-4eb8-b9cb-e3ff99a3080d',name:'每日构建检查',model:'gpt-6',cwd:'E:\\Projects\\Build',prompt:'检查构建状态。',schedule:{...initial.schedule,kind:'daily'}},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:now},
+  {job:{...initial,id:'f451ddaa-02f0-4eb8-b9cb-e3ff99a3080d',name:'每日构建检查',model:'GPT-6.2 Sol',cwd:'E:\\Projects\\Build',prompt:'检查构建状态。',schedule:{...initial.schedule,kind:'daily'}},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:now},
   {job:{...initial,id:'4c69439e-610b-4c7f-8d3f-dcdf6b1dc044',name:'工作区待办核查',triggerMode:'quota',enabled:false,cwd:'E:\\Projects\\Workspace',prompt:'检查待办。'},schedulerState:'inactive',schedulerError:null,threadId:null,updatedAt:now},
   {job:{...initial,id:'7b70a18b-6c87-4c5f-9c1d-8ca6dbbfabe5',name:'依赖变更审计',triggerMode:'schedule_with_quota_gate',cwd:'E:\\Projects\\Dependencies',prompt:'审计依赖变更。'},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:now}
 ];
@@ -23,6 +23,7 @@ async function mount(page:Page,dark=false) {
     const local=structuredClone(state);
     const post=(data:unknown)=>bus.dispatchEvent(new MessageEvent('message',{data}));
     let lastConfirmation=false;
+    let savedThread: string | null | undefined;
     const host={
       addEventListener:bus.addEventListener.bind(bus),
       postMessage(request: {id:string;method:string;params:Record<string,unknown>}) {
@@ -33,6 +34,7 @@ async function mount(page:Page,dark=false) {
           case 'jobs.save': {
             const job=params.job as Job;
             lastConfirmation=params.confirmDanger===true;
+            savedThread=job.targetThreadId;
             if(job.sandbox==='danger-full-access'&&job.approvalPolicy==='never'&&!lastConfirmation) throw Error('missing confirmation');
             const updated={job:{...job,id:job.id||crypto.randomUUID()},schedulerState:'registered',schedulerError:null,threadId:null,updatedAt:123};
             local.jobs=[updated,...local.jobs.filter(item=>item.job.id!==updated.job.id)];
@@ -41,7 +43,13 @@ async function mount(page:Page,dark=false) {
           }
           case 'jobs.delete': local.jobs=local.jobs.filter(item=>item.job.id!==params.id); break;
           case 'settings.save': local.settings=params.settings as State['settings'];data=local.settings;break;
+          case 'models.list': data=[
+            {id:'gpt-6.3-astra',name:'GPT-6.3-Astra',description:'Our most capable and intuitive model.',isDefault:true},
+            {id:'gpt-6.2-sol',name:'GPT-6.2-Sol',description:'Fast, go-to model for coding and everyday work.',isDefault:false}
+          ];break;
           case 'quota.read': case 'quota.latest': data={snapshot:local.quota,history:[local.quota]}; break;
+          case 'threads.list': data={data:[{id:'7182ca09-4233-4165-9191-92e6126e9021',title:'额度中断的会话',
+            cwd:'E:\\Projects\\Existing',updatedAt:123,status:'systemError'}],nextCursor:null};break;
           case 'runs.get': data={run:local.runs[0],final:'## 检查完成\n<script>window.UNSAFE = true</script>\n[安全链接](https://example.com)\n<img src="https://example.com/image.png">'};break;
           case 'logs.subscribe':
             data={id:params.id,text:Array.from({length:2500},(_,i)=>'日志记录 '+(i+1)).join('\n'),reset:true};break;
@@ -52,6 +60,7 @@ async function mount(page:Page,dark=false) {
     };
     Object.defineProperty(window.chrome??(window.chrome={}), 'webview', {configurable:true,value:host});
     Object.defineProperty(window,'ctmConfirmed',{get:()=>lastConfirmation});
+    Object.defineProperty(window,'ctmSavedThread',{get:()=>savedThread});
   },{state,dark});
   const external:string[]=[];
   const errors:string[]=[];
@@ -144,6 +153,47 @@ test('编辑区与工作区并排，菜单随主题更新',async({page},info)=>{
   await expect(newTask).toBeFocused();
   expect(errors).toEqual([]);
   expect(external).toEqual([]);
+});
+
+test('模型从可用列表选择，旧模型不可用时提示',async({page})=>{
+  const {errors,external}=await mount(page);
+  await page.getByRole('button',{name:'每日构建检查',exact:true}).click();
+  const editor=page.getByRole('region',{name:'编辑任务'});
+  const model=editor.getByRole('combobox',{name:'模型',exact:true});
+  await expect(editor.getByText('当前模型不在可用列表，请重新选择。')).toBeVisible();
+  await expect(model).toHaveText('GPT-6.2 Sol（不可用）');
+  await model.click();
+  await page.getByRole('option',{name:'GPT-6.2-Sol',exact:true}).click();
+  await expect(model).toHaveText('GPT-6.2-Sol');
+  await expect(editor.getByText('Fast, go-to model for coding and everyday work.')).toBeVisible();
+  await page.getByRole('button',{name:'关闭编辑'}).click();
+  await page.getByRole('button',{name:'新建任务',exact:true}).click();
+  const created=page.getByRole('region',{name:'新建任务'});
+  const createdModel=created.getByRole('combobox',{name:'模型',exact:true});
+  await expect(createdModel).toHaveText('使用 Codex 当前配置');
+  await createdModel.click();
+  await page.getByRole('option',{name:'GPT-6.3-Astra',exact:true}).click();
+  await expect(createdModel).toHaveText('GPT-6.3-Astra');
+  expect(errors).toEqual([]);
+  expect(external).toEqual([]);
+});
+
+test('选择未归档会话并保存为任务目标',async({page})=>{
+  await mount(page);
+  await page.getByRole('button',{name:'新建任务',exact:true}).click();
+  await page.getByRole('textbox',{name:'任务名称'}).fill('额度恢复时发送新提示');
+  await page.getByRole('button',{name:'提示词',exact:true}).click();
+  await page.getByRole('textbox',{name:'任务提示词'}).fill('从上次中断处继续，先检查现有进度。');
+  await page.getByRole('button',{name:'权限与会话'}).click();
+  await selectChoice(page,'会话策略','选择未归档会话');
+  await page.getByRole('button',{name:'保存任务'}).click();
+  await expect(page.getByRole('alert')).toHaveText('请选择一个未归档会话。');
+  await page.getByRole('combobox',{name:'目标会话'}).click();
+  await page.getByRole('option',{name:/额度中断的会话/}).click();
+  await page.getByRole('button',{name:'保存任务'}).click();
+  await expect(page.getByRole('button',{name:'额度恢复时发送新提示',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>Object.getOwnPropertyDescriptor(window,'ctmSavedThread')?.get?.()))
+    .toBe('7182ca09-4233-4165-9191-92e6126e9021');
 });
 
 test('2500 行日志虚拟化、过滤与 Markdown 安全',async({page},info)=>{

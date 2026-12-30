@@ -13,9 +13,11 @@ public sealed class Runtime
     public Launcher Launcher { get; }
     public QuotaReader Quota { get; }
     public Runner Runner { get; }
+    private readonly Func<string>? locate;
 
     public Runtime(string? stateDir = null, string? executable = null, Func<string>? locate = null)
     {
+        this.locate = locate;
         Store = new(new(stateDir));
         Launcher = new(Store.Paths, executable ?? InstalledHost());
         Scheduler = new(Store, Launcher);
@@ -38,6 +40,13 @@ public sealed class Runtime
     {
         var job = value.Validate(confirmDanger);
         using var edit = await Store.Paths.LockAsync("edit-" + job.Id, ct, 30);
+        if (job.TargetThreadId is string target && Store.Job(job.Id)?.Job.TargetThreadId != target)
+        {
+            var exe = locate?.Invoke() ?? EngineLocator.Locate(Store.Settings().EnginePath);
+            await using var server = await AppServer.OpenAsync(exe, true, ct);
+            if (await ThreadCatalog.FindAsync(server, target, ct) is null)
+                throw new ArgumentException("目标会话已归档、已删除或当前账号无法访问。");
+        }
         await WithEditableJobAsync(job.Id, ct, () =>
         {
             Store.SaveJob(job);
@@ -86,7 +95,7 @@ public sealed class Runtime
         if (parent is not null)
         {
             var run = Store.Run(parent);
-            if (run?.JobId != job.Id || run.Status is not ("failed" or "interrupted") || Store.HasUncertain(job.Id))
+            if (run?.JobId != job.Id || !run.CanRetry || Store.HasUncertain(job.Id))
                 throw new InvalidOperationException("当前状态无法重试。");
         }
         var requestId = Wire.Id();
@@ -94,6 +103,20 @@ public sealed class Runtime
             .. (parent is null ? [] : new[] { "--parent-run", parent })];
         Launcher.Start(args);
         return requestId;
+    }
+
+    public async Task<ModelInfo[]> ModelsAsync(CancellationToken ct)
+    {
+        var exe = locate?.Invoke() ?? EngineLocator.Locate(Store.Settings().EnginePath);
+        await using var server = await AppServer.OpenAsync(exe, true, ct);
+        return ModelCatalog.Parse(await server.CallAsync("model/list", new { }, ct));
+    }
+
+    public async Task<ThreadPage> ThreadsAsync(string? cursor, string? search, CancellationToken ct)
+    {
+        var exe = locate?.Invoke() ?? EngineLocator.Locate(Store.Settings().EnginePath);
+        await using var server = await AppServer.OpenAsync(exe, true, ct);
+        return await ThreadCatalog.ListAsync(server, cursor, search, ct);
     }
 
     public async Task<DoctorReport> DoctorAsync(bool schedulerOnly, CancellationToken ct)

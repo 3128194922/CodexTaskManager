@@ -4,6 +4,9 @@ using CodexTaskManager.Core;
 
 internal static class FakeServer
 {
+    public const string ExistingThread = "7182ca09-4233-4165-9191-92e6126e9021";
+    public const string BusyThread = "7182ca09-4233-4165-9191-92e6126e9022";
+
     public static async Task<int> RunAsync(string[] args)
     {
         if (args[0] == "login" || args[0] == "--version")
@@ -78,11 +81,27 @@ internal static class FakeServer
                         await stdout.FlushAsync();
                         break;
                     }
-                    if (mode != "timeout") await Result(id, new { data = Array.Empty<object>() });
+                    if (mode != "timeout") await Result(id, new { data = new[] {
+                        new { id = "gpt-6.2-sol", model = "gpt-6.2-sol", displayName = "GPT-6.2-Sol", description = "fixture model", hidden = false, isDefault = true },
+                        new { id = "gpt-hidden", model = "gpt-hidden", displayName = "Hidden", description = "fixture hidden", hidden = true, isDefault = false }
+                    } });
                     break;
                 case "account/rateLimits/read":
                     var window = new { resetsAt = Wire.Now + 3600, usedPercent = 10, windowDurationMins = 300 };
                     await Result(id, new { ordinaryUsageAllowed = true, rateLimits = new { primary = window, secondary = window } });
+                    break;
+                case "thread/list":
+                    if (body.Node("archived").ValueKind != JsonValueKind.False) return 1;
+                    var threads = new[] {
+                        new { id = ExistingThread, name = "额度中断的会话", status = new { type = "systemError" } },
+                        new { id = BusyThread, name = "运行中的会话", status = new { type = "active" } }
+                    };
+                    var included = body.Node("includedThreadIds");
+                    await Result(id, new { data = included.ValueKind == JsonValueKind.Array
+                        ? threads.Where(item => included[0].GetString() == item.id).ToArray() : threads, nextCursor = (string?)null });
+                    break;
+                case "thread/turns/list":
+                    await Result(id, new { data = new[] { new { status = "failed" } } });
                     break;
                 case "thread/resume":
                     threadId = body.Text("threadId")!;
@@ -95,9 +114,11 @@ internal static class FakeServer
                 case "turn/start":
                     turnId = Wire.Id();
                     var prompt = body.Node("input")[0].Text("text");
+                    if (threadId == ExistingThread && prompt != "新提示词") return 1;
                     if (prompt == "DROP_ACK") return 0;
                     await Result(id, new { turn = new { id = turnId } });
                     if (prompt == "HANG") break;
+                    if (prompt == "SLOW_COMPLETE") await Task.Delay(TimeSpan.FromSeconds(16));
                     if (prompt == "FAIL") { await End("failed"); break; }
                     if (prompt == "UNKNOWN") { await End("future_status"); break; }
                     if (prompt == "EXHAUST") { await End("failed", new { codexErrorInfo = "usageLimitExceeded" }); break; }

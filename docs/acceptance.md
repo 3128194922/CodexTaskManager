@@ -19,12 +19,19 @@
 
 ## 工作区证据
 
-以下文件保存在执行验收的工作区，路径相对于项目根目录。
+下列记录生成于目录迁移前，路径相对于本机上层工作区。新构建、发布和验收输出存放在项目仓库的 `artifacts/` 中。
 
 - `artifacts/acceptance/native-evidence.json` 记录两条真实会话、原生标记和额度触发账本。
 - `artifacts/acceptance/release-gate/live-gate-evidence.json` 记录发布版等待额度与同槽跳过结果。
 - `artifacts/acceptance/published-ui/webview-evidence.json` 记录实际与等效 DPI、页面错误和外网请求统计。
 - `artifacts/acceptance/published-ui/webview-jobs.png` 和 `webview-dark.png` 记录发布版 WebView2 界面。
 - `artifacts/acceptance/web-tests` 包含日志和额度页的浏览器回归截图。
+- `artifacts/acceptance/night-mode-fix-release/webview-evidence.json` 记录 v1.0.1 的深色下拉菜单、并排编辑区和原生 WebView2 验收。该版本的 Playwright 回归测试为 5/5。
+
+## 独立项目目录复验
+
+- 从上层工作区构建 `CodexTaskManager/CodexTaskManager.sln`，并在项目目录完成 C# 10/10 和 Playwright 5/5 回归。
+- Windows 进程退出后，独占文件锁可能尚未释放。崩溃恢复测试在有限时间内重查恢复结果，仍要求运行进入 `uncertain`。
+- 通过项目发布脚本生成自包含程序，并在隔离 Win32 桌面验证原生 WebView2。证据位于项目的 `artifacts/acceptance/repository-layout/webview-evidence.json`。
 
 协议字段以本机 App Server 导出的 JSON Schema 为准。官方文档说明了 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 和 [WebView2 的本地虚拟主机映射](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2?view=webview2-winrt-1.0.4022.49)。

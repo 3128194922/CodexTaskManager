@@ -8,14 +8,18 @@ export type QuotaConfig = {
 export type Job = {
   id: string; name: string; enabled: boolean; triggerMode: 'schedule' | 'quota' | 'schedule_with_quota_gate';
   schedule: Schedule; quota: QuotaConfig; cwd: string; prompt: string; model: string | null; effort: string | null;
-  approvalPolicy: string; sandbox: string; timeoutSec: number; threadPolicy: string; quotaPolicy: string;
-  maxResumes: number; visibility: string; revision?: string;
+  approvalPolicy: string; sandbox: string; threadPolicy: string;
+  visibility: string; targetThreadId?: string | null; revision?: string;
 };
 export type JobRow = {job: Job; schedulerState: string; schedulerError: string | null; threadId: string | null; updatedAt: number};
+export type ModelInfo = {id: string; name: string; description: string; isDefault: boolean};
+export type ThreadChoice = {id: string; title: string; cwd: string | null; updatedAt: number | null; status: string | null};
+export type ThreadPage = {data: ThreadChoice[]; nextCursor: string | null};
 export type Run = {
   id: string; jobId: string; jobName: string; source: string; status: string; slotEpoch: number | null;
   startedAt: number; finishedAt: number | null; threadId: string | null; turnId: string | null; error: string | null;
   tokens: number | null; durationMs: number | null; parentRunId: string | null; late: boolean; cancelRequested: boolean;
+  canRetry?: boolean;
 };
 export type QuotaWindow = {usedPercent: number; resetsAt: number; windowDurationMins: number};
 export type Bucket = {primary: QuotaWindow | null; secondary: QuotaWindow | null; hasCredits: boolean | null;
@@ -36,7 +40,7 @@ export const modes = {schedule: '按时间', quota: '按额度', schedule_with_q
 export const labels: Record<string, string> = {
   schedule: '计划', quota: '额度', manual: '手动', registered: '已同步', pending: '待同步', error: '错误',
   expired: '已到期', inactive: '未注册', completed: '已完成', starting: '启动中', running: '运行中', blocked: '已阻止',
-  cancelled: '已取消', interrupted: '已中断', failed: '失败', uncertain: '待核对', skipped_quota: '额度跳过',
+  cancelled: '已取消', interrupted: '已中断', failed: '失败', uncertain: '待核对', skipped_quota: '额度跳过', quota_exhausted: '额度不足',
   skipped_missed: '错过时段', waiting_quota: '等待额度', waiting_reset: '等待重置', auth_required: '需要登录',
   unknown: '未知', ok: '正常', review: '需检查', unmanaged: '外部任务', drift: '配置偏移', orphan: '孤立任务',
   removed: '已移除', missing: '缺失', busy: '忙碌', ready: '条件满足', stale: '已过期', waiting: '等待条件',
@@ -51,8 +55,8 @@ export function newJob(): Job {
   const now = new Date(Date.now() + 3 * 60000); now.setSeconds(0, 0);
   const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0,16);
   return {id:'', name:'', enabled:true, triggerMode:'schedule', schedule:{kind:'once',localStart:local,days:[],catchUpSec:3600},
-    cwd:'', prompt:'', model:null, effort:null, approvalPolicy:'on-request', sandbox:'workspace-write', timeoutSec:1800,
-    threadPolicy:'new', quotaPolicy:'stop', maxResumes:3, visibility:'desktop',
+    cwd:'', prompt:'', model:null, effort:null, approvalPolicy:'on-request', sandbox:'workspace-write',
+    threadPolicy:'new', visibility:'desktop',
     quota:{limitId:null,window:'both',kind:'remaining_at_least',remainingPercent:10,delayAfterResetSec:15,
       requireOrdinaryUsage:true,fireOncePerWindow:true,cooldownSec:3600,catchUpWindowSec:3600,maxWaitSec:86400,
       onQuotaUnknown:'wait',onInsufficient:'wait'}};

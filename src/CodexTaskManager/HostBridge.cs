@@ -55,6 +55,8 @@ internal sealed class HostBridge(Runtime runtime)
             case "scheduler.status": return await runtime.Scheduler.ReconcileAsync(false, ct);
             case "scheduler.reconcile": case "scheduler.repair":
                 return await runtime.Scheduler.ReconcileAsync(true, ct);
+            case "models.list": return await runtime.ModelsAsync(ct);
+            case "threads.list": return await runtime.ThreadsAsync(input.Text("cursor"), input.Text("search"), ct);
             case "quota.latest": return new { snapshot = store.LatestQuota(), history = store.QuotaHistory() };
             case "quota.read":
                 var quota = await runtime.Quota.ReadAsync(ct, true);
